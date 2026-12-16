@@ -21,7 +21,7 @@ Architecture is inspired by rustudio (editor + engine + MCP server). No rustudio
 | Desktop app (render, UI, FPS, MCP into the live scene, file transfer) | run for real under a virtual display with software Vulkan |
 | Android: GPU, touch, clipboard (JNI), device probe via `getprop` | **not run on a phone yet** |
 | ngrok tunnel | compiles; **not tested against ngrok** (no internet access to it from the build sandbox) |
-| GitHub Actions APK workflow | **not run yet** |
+| GitHub Actions APK workflow | **passed**: APK build and artifact upload (run `49718301248`) |
 
 Not there yet: loop cut, bevel, inset, materials/textures, glTF textures, FBX animation/skinning, USDC/USDZ, grid.
 
