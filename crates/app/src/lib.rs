@@ -1,6 +1,6 @@
 //! Aether3D viewport (wgpu + winit). Same code runs on desktop and Android.
 //! The MCP server edits the shared Document; the renderer re-uploads when `version` changes.
-use aether3d_core::{Document, Limits, Mesh, Object, Primitive};
+use aether3d_core::{Document, Limits, Mesh, Object};
 use aether3d_mcp::{serve_http, Server, Shared};
 use glam::{Mat4, Vec2, Vec3};
 use ui::UiState;
@@ -271,12 +271,11 @@ impl Gfx {
 
 pub struct Backend { pub doc: Shared, pub server: Server, pub settings: settings::Settings, pub data_dir: PathBuf, pub root: PathBuf }
 
-/// Loads settings, creates the scene (with a starter cube) and starts the local MCP server on 127.0.0.1:7878.
+/// Loads settings, creates an empty scene and starts the local MCP server on 127.0.0.1:7878.
 pub fn start_backend(data_dir: PathBuf, root: PathBuf) -> Backend {
     let settings = settings::Settings::load(&data_dir);
     let _ = std::fs::create_dir_all(&root);
-    let mut d = Document::new();
-    let _ = d.edit(|s| { s.add(Primitive::Cube, None, Default::default(), [0.8, 0.45, 0.2]); Ok(()) });
+    let d = Document::new();
     let doc: Shared = Arc::new(Mutex::new(d));
     let server = Server::new(doc.clone(), root.clone());
     server.set_token(Some(settings.token.clone()));
@@ -344,12 +343,14 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
     el.run(move |ev, elwt| {
         match ev {
             Event::Resumed if gfx.is_none() => {
-                let w = Arc::new(WindowBuilder::new().with_title("Aether3D").build(elwt).expect("window"));
+                let w = Arc::new(WindowBuilder::new().with_title("Aether3D")
+                    .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0))
+                    .build(elwt).expect("window"));
                 let g = Gfx::new(w);
                 if st.app.device.gpu.is_empty() {
                     st.app.set_device(g.info.clone());
                     st.app.refresh_files();
-                    if st.app.settings.auto_link && !st.app.settings.ngrok_authtoken.is_empty() { st.app.start_tunnel(); }
+                    if st.app.settings.auto_link && !cfg!(target_os = "android") { st.app.start_tunnel(); }
                 }
                 gfx = Some(g);
                 apply_profile(&st, &doc, &mut perf, &mut gfx, &mut interval);

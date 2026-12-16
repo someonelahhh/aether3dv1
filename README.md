@@ -8,7 +8,9 @@ Architecture is inspired by rustudio (editor + engine + MCP server). No rustudio
 - **Modeling:** 5 primitives, gizmo (move/rotate/scale), edit mode (vertex/edge/face, extrude, delete, Catmull-Clark subdivide), modifiers (mirror/array/subdivide).
 - **Formats (import + export):** GLB, GLTF, FBX (binary), OBJ, STL, USD (ASCII .usda/.usd). Import also reads node hierarchies (glTF/USD) and diffuse colors.
   **.blend is not supported** (Blender's private binary format). Blender opens all formats above; `tools/to_blend.py` converts to .blend when you have Blender.
-- **AI over MCP, no adb:** open the **AI Link** tab, paste your free ngrok authtoken, tap *Create link*, copy the `https://.../mcp/<secret>` link into your AI app as a custom MCP connector.
+- **Landscape editor:** the Android app opens in landscape. A clear project start screen offers new, saved, and imported projects; use **Save project** to keep a scene on the device.
+- **AI over MCP, no ngrok:** the MCP server runs inside Aether3D. On desktop, install `cloudflared` and use **AI Link > Start free Cloudflare link** to create a public HTTPS Quick Tunnel, then copy its `https://.../mcp/<secret>` URL into your AI app as a custom MCP connector. No account or authtoken is required; the free URL changes when the app restarts.
+  Cloudflare does not provide a `cloudflared` app binary for Android, so the public tunnel is currently desktop-only. Android still runs the local MCP server.
   The same link carries file transfer: `GET/PUT https://.../files/<secret>/<path>`.
 - **AI can build lots of geometry:** `create_objects` (up to 500 objects per undo step), raw `mesh` data, `lathe`, `prism` (any polygon), `torus`, `grid` terrain, plus mesh editing tools.
 - **Device check on first launch:** reads RAM, cores, GPU, backend, refresh rate; picks a tier (Low/Medium/High) and tunes render resolution, frame-rate target and a triangle/object budget. Resolution then adapts live. Change it in the **Device** tab.
@@ -20,7 +22,7 @@ Architecture is inspired by rustudio (editor + engine + MCP server). No rustudio
 | core, MCP, formats, device logic | unit tests; exports read back by **Assimp** (FBX/GLB/GLTF/OBJ/STL), **trimesh** (GLB) and **Pixar USD** (USD) |
 | Desktop app (render, UI, FPS, MCP into the live scene, file transfer) | run for real under a virtual display with software Vulkan |
 | Android: GPU, touch, clipboard (JNI), device probe via `getprop` | **not run on a phone yet** |
-| ngrok tunnel | compiles; **not tested against ngrok** (no internet access to it from the build sandbox) |
+| Cloudflare Quick Tunnel | starts the installed `cloudflared` executable from the desktop app; **not tested against Cloudflare** |
 | GitHub Actions APK workflow | **passed**: APK build and artifact upload (run `49718301248`) |
 
 Not there yet: loop cut, bevel, inset, materials/textures, glTF textures, FBX animation/skinning, USDC/USDZ, grid.
@@ -32,8 +34,10 @@ Not there yet: loop cut, bevel, inset, materials/textures, glTF textures, FBX an
 Tools: get_scene, select_object, create_shape, create_objects, add_object, update_object, duplicate_object, delete_object, clear_scene, undo, redo,
 get_mesh, extrude_faces, move_vertices, delete_faces, add_modifier, remove_modifier, apply_modifiers, list_files, export_scene, import_scene, save_scene, load_scene, export_obj.
 
-## Desktop viewport
+## Desktop viewport and Cloudflare link
     cargo run -p aether3d-app        # Rust >= 1.85 and a Vulkan/Metal/GL GPU
+
+Install `cloudflared` and add it to `PATH` before starting the desktop app to use the free Cloudflare Quick Tunnel. The generated hostname is temporary; a permanent custom domain requires a Cloudflare-managed domain and a separately configured named tunnel.
 
 ## Build the APK (easiest: GitHub Actions, nothing to install)
 1. Create a GitHub repo and upload this folder (Add file > Upload files).

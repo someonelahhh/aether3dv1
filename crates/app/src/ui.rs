@@ -19,15 +19,15 @@ pub struct AppCtx {
     pub data_dir: PathBuf, pub root: PathBuf, pub settings: Settings,
     pub device: DeviceInfo, pub profile: Profile, pub server: Server, pub tunnel: Tunnel,
     pub files: Vec<(String, u64)>, pub msg: String, pub show_device: bool, pub profile_changed: bool,
-    pub authtoken_input: String, pub domain_input: String,
+    pub projects: Vec<String>, pub project_name: String, pub show_welcome: bool, pub show_save: bool, pub show_project_picker: bool,
 }
 
 impl AppCtx {
     pub fn new(data_dir: PathBuf, root: PathBuf, settings: Settings, server: Server) -> Self {
         Self {
-            authtoken_input: settings.ngrok_authtoken.clone(), domain_input: settings.ngrok_domain.clone(),
             data_dir, root, settings, device: DeviceInfo::default(), profile: device::profile_for(Tier::Medium, 60.0), server,
-            tunnel: Tunnel::default(), files: vec![], msg: String::new(), show_device: false, profile_changed: false,
+            tunnel: Tunnel::default(), files: vec![], projects: vec![], project_name: "Untitled".into(),
+            msg: String::new(), show_device: false, show_welcome: true, show_save: false, show_project_picker: false, profile_changed: false,
         }
     }
     pub fn set_device(&mut self, d: DeviceInfo) {
@@ -38,10 +38,10 @@ impl AppCtx {
     }
     fn save(&self) { self.settings.save(&self.data_dir); }
     pub fn start_tunnel(&mut self) {
-        self.settings.ngrok_authtoken = self.authtoken_input.trim().to_string();
-        self.settings.ngrok_domain = self.domain_input.trim().to_string();
+        self.settings.auto_link = true;
         self.save();
-        self.tunnel.start(self.settings.ngrok_authtoken.clone(), self.settings.ngrok_domain.clone(), crate::MCP_PORT, self.server.link.clone());
+        if let Ok(mut link) = self.server.link.lock() { *link = None; }
+        self.tunnel.start(crate::MCP_PORT, self.server.link.clone());
     }
     fn mcp_url(&self) -> Option<String> {
         if let Status::Online(u) = self.tunnel.status() { Some(format!("{}/mcp/{}", u.trim_end_matches('/'), self.settings.token)) } else { None }
@@ -62,6 +62,70 @@ impl AppCtx {
         walk(&self.root, &self.root, &mut out, 0);
         out.sort();
         self.files = out;
+        let dir = self.root.join("projects");
+        self.projects = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if path.is_file() {
+                    path.file_name().map(|name| name.to_string_lossy().into_owned())
+                        .filter(|name| name.ends_with(".aether.json"))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.projects.sort();
+    }
+
+    fn save_project(&mut self, d: &Document) {
+        let name: String = self.project_name.trim().chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else if c.is_whitespace() { '-' } else { '_' })
+            .collect();
+        let name = name.trim_matches('-');
+        if name.is_empty() {
+            self.msg = "Enter a project name using letters or numbers.".into();
+            return;
+        }
+        let path = self.root.join("projects").join(format!("{name}.aether.json"));
+        let result = std::fs::create_dir_all(path.parent().unwrap())
+            .and_then(|_| std::fs::write(&path, d.to_json()));
+        match result {
+            Ok(()) => {
+                self.msg = format!("Project saved: projects/{name}.aether.json");
+                self.project_name = name.into();
+                self.refresh_files();
+                self.show_save = false;
+            }
+            Err(e) => self.msg = format!("Could not save project: {e}"),
+        }
+    }
+
+    fn load_project(&mut self, d: &mut Document, name: &str) {
+        let path = self.root.join("projects").join(name);
+        let result = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|contents| d.load_json(&contents));
+        match result {
+            Ok(()) => {
+                self.msg = format!("Project opened: {name}");
+                self.show_welcome = false;
+            }
+            Err(e) => self.msg = format!("Could not open project: {e}"),
+        }
+    }
+
+    fn new_project(&mut self, d: &mut Document) {
+        match d.edit(|scene| { scene.objects.clear(); scene.next_id = 0; Ok(()) }) {
+            Ok(()) => {
+                self.project_name = "Untitled".into();
+                self.show_welcome = false;
+                self.msg = "New project created.".into();
+            }
+            Err(e) => self.msg = format!("Could not create project: {e}"),
+        }
     }
 }
 
@@ -74,10 +138,13 @@ impl UiState {
 const TOP_INSET: f32 = if cfg!(target_os = "android") { 28.0 } else { 0.0 };
 
 pub fn setup(ctx: &Context) {
+    ctx.set_visuals(egui::Visuals::dark());
     ctx.style_mut(|s| {
         s.spacing.interact_size.y = 38.0;
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
         s.spacing.button_padding = egui::vec2(10.0, 6.0);
+        s.visuals.widgets.active.bg_fill = Color32::from_rgb(55, 119, 205);
+        s.visuals.selection.bg_fill = Color32::from_rgb(45, 98, 168);
     });
 }
 
@@ -119,6 +186,10 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
     egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
         ui.add_space(TOP_INSET);
         ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Aether3D").strong().color(Color32::from_rgb(115, 177, 255)));
+            if ui.button("Projects").clicked() { st.app.refresh_files(); st.app.show_welcome = true; }
+            if ui.button("Save project").clicked() { st.app.show_save = true; }
+            ui.separator();
             if st.edit.active {
                 if ui.button("Exit Edit").clicked() { st.edit.active = false; }
                 ui.separator();
@@ -152,24 +223,15 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
         });
     });
 
-    egui::TopBottomPanel::bottom("panel").resizable(true).default_height(240.0).min_height(120.0).show(ctx, |ui| {
-        egui::ScrollArea::horizontal().id_source("tabs").show(ui, |ui| ui.horizontal(|ui| {
-            ui.selectable_value(&mut st.tab, Tab::Outliner, "Outliner");
-            ui.selectable_value(&mut st.tab, Tab::Properties, "Properties");
-            ui.selectable_value(&mut st.tab, Tab::Files, "Files");
-            ui.selectable_value(&mut st.tab, Tab::AiLink, "AI Link");
-            ui.selectable_value(&mut st.tab, Tab::Device, "Device");
-        }));
-        if st.edit.active { ui.label(format!("{} vertices selected  {}", st.edit.sel.len(), st.edit.msg)); }
-        ui.separator();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match st.tab {
-            Tab::Outliner => outliner(ui, d),
-            Tab::Properties => properties(ui, d, &mut st.editing, &mut st.edit.msg),
-            Tab::Files => files_tab(ui, d, &mut st.app),
-            Tab::AiLink => ai_tab(ui, &mut st.app),
-            Tab::Device => device_tab(ui, &mut st.app),
+    if ctx.available_rect().width() > ctx.available_rect().height() {
+        egui::SidePanel::right("panel").resizable(true).default_width(310.0).min_width(250.0).max_width(440.0).show(ctx, |ui| {
+            panel_contents(ui, d, st);
         });
-    });
+    } else {
+        egui::TopBottomPanel::bottom("panel").resizable(true).default_height(220.0).min_height(150.0).show(ctx, |ui| {
+            panel_contents(ui, d, st);
+        });
+    }
 
     // FPS counter: always visible
     let avail = ctx.available_rect();
@@ -189,7 +251,22 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
         if let Some((pivot, axes)) = gizmo::pivot_axes(d, st.mode, &st.edit) { gizmo::draw(&painter, view, pivot, &axes, st.mode, st.drag_axis, ppp); }
     }
 
-    if st.app.show_device {
+    if st.app.show_save {
+        egui::Window::new("Save project").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label("Choose a name. Your scene is saved on this device.");
+            ui.add(egui::TextEdit::singleline(&mut st.app.project_name).hint_text("My project").desired_width(300.0));
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() { st.app.show_save = false; }
+                if ui.button("Save").clicked() { st.app.save_project(d); }
+            });
+        });
+    }
+
+    if st.app.show_welcome {
+        welcome_screen(ctx, d, &mut st.app, &mut st.tab);
+    }
+
+    if st.app.show_device && !st.app.show_welcome {
         egui::Window::new("Device check").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             device_summary(ui, &st.app);
             ui.add_space(6.0);
@@ -200,6 +277,76 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
             }
         });
     }
+}
+
+fn panel_contents(ui: &mut Ui, d: &mut Document, st: &mut UiState) {
+    egui::ScrollArea::horizontal().id_source("tabs").show(ui, |ui| ui.horizontal(|ui| {
+        ui.selectable_value(&mut st.tab, Tab::Outliner, "Scene");
+        ui.selectable_value(&mut st.tab, Tab::Properties, "Properties");
+        ui.selectable_value(&mut st.tab, Tab::Files, "Files");
+        ui.selectable_value(&mut st.tab, Tab::AiLink, "AI Link");
+        ui.selectable_value(&mut st.tab, Tab::Device, "Device");
+    }));
+    if st.edit.active { ui.label(format!("{} vertices selected  {}", st.edit.sel.len(), st.edit.msg)); }
+    ui.separator();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match st.tab {
+        Tab::Outliner => outliner(ui, d),
+        Tab::Properties => properties(ui, d, &mut st.editing, &mut st.edit.msg),
+        Tab::Files => files_tab(ui, d, &mut st.app),
+        Tab::AiLink => ai_tab(ui, &mut st.app),
+        Tab::Device => device_tab(ui, &mut st.app),
+    });
+}
+
+fn welcome_screen(ctx: &Context, d: &mut Document, app: &mut AppCtx, tab: &mut Tab) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("welcome_screen"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(205));
+            ui.vertical_centered(|ui| {
+                ui.add_space((screen.height() * 0.08).clamp(24.0, 72.0));
+                ui.label(RichText::new("AETHER3D").size(18.0).strong().color(Color32::from_rgb(115, 177, 255)));
+                ui.heading(RichText::new("What would you like to create?").size(30.0));
+                ui.label("Start a model, open a saved project, or import a 3D file.");
+                ui.add_space(20.0);
+                ui.horizontal(|ui| {
+                    let width = ((screen.width() - 96.0) / 3.0).clamp(180.0, 260.0);
+                    if ui.add_sized([width, 76.0], Button::new("＋  New project\nStart with an empty scene")).clicked() {
+                        app.new_project(d);
+                    }
+                    if ui.add_sized([width, 76.0], Button::new("↻  Continue project\nOpen a saved scene")).clicked() {
+                        app.refresh_files();
+                        app.show_project_picker = true;
+                    }
+                    if ui.add_sized([width, 76.0], Button::new("⇧  Import 3D file\nGLB, OBJ, FBX and more")).clicked() {
+                        app.refresh_files();
+                        app.show_welcome = false;
+                        *tab = Tab::Files;
+                        app.msg = "Choose a file below to import it into your scene.".into();
+                    }
+                });
+                if app.show_project_picker && !app.projects.is_empty() {
+                    ui.add_space(18.0);
+                    ui.label(RichText::new("Choose a saved project").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        for name in app.projects.clone() {
+                            if ui.button(&name).clicked() { app.load_project(d, &name); }
+                        }
+                    });
+                } else if app.show_project_picker {
+                    ui.add_space(14.0);
+                    ui.label(RichText::new("No saved projects yet. Create a project and use Save project in the toolbar.").weak());
+                } else if app.projects.is_empty() {
+                    ui.add_space(14.0);
+                    ui.label(RichText::new("Saved projects will appear here. Use Save project in the toolbar.").weak());
+                }
+                ui.add_space(12.0);
+                if ui.small_button("Open editor").clicked() { app.show_welcome = false; }
+            });
+        });
 }
 
 fn device_summary(ui: &mut Ui, a: &AppCtx) {
@@ -370,39 +517,85 @@ fn files_tab(ui: &mut Ui, d: &mut Document, a: &mut AppCtx) {
 }
 
 fn ai_tab(ui: &mut Ui, a: &mut AppCtx) {
-    ui.label("Let an AI app (Claude etc.) model in this scene over a normal https link. No adb, no IP addresses.");
-    ui.add_space(4.0);
+    ui.heading("Connect an AI app");
+    ui.label("The MCP server is built into Aether3D. A free Cloudflare Quick Tunnel gives your AI app a public HTTPS address.");
+    ui.add_space(8.0);
     let status = a.tunnel.status();
     match &status {
-        Status::Off => { ui.label("Status: off"); }
-        Status::Connecting => { ui.label("Status: connecting..."); }
-        Status::Online(_) => { ui.label(RichText::new("Status: online").color(Color32::from_rgb(110, 230, 120))); }
-        Status::Error(e) => { ui.label(RichText::new(format!("Error: {e}")).color(Color32::from_rgb(240, 90, 80))); }
+        Status::Off => { ui.label("Status: not connected"); }
+        Status::Connecting => { ui.label("Status: connecting to Cloudflare…"); }
+        Status::Online(_) => { ui.label(RichText::new("Status: connected").color(Color32::from_rgb(110, 230, 120))); }
+        Status::Error(e) => { ui.label(RichText::new(format!("Connection error: {e}")).color(Color32::from_rgb(240, 90, 80))); }
     }
     if let Some(url) = a.mcp_url() {
-        ui.label("Your private link (paste it in the AI app as a custom MCP connector):");
+        ui.label(RichText::new("MCP connector URL").strong());
         ui.add(egui::Label::new(RichText::new(&url).monospace()).wrap(true));
         if ui.add_sized([ui.available_width(), 40.0], Button::new("Copy link")).clicked() { let mut m = String::new(); copy(ui, &url, &mut m); a.msg = m; }
-        ui.label("Anyone with this link can edit your scene. Keep it private.");
+        ui.label("Paste this URL into your AI app's custom MCP connector. Keep it private: anyone with it can edit your scene.");
         if ui.button("Make a new link (disables the old one)").clicked() {
             a.settings.token = random_token();
             a.server.set_token(Some(a.settings.token.clone()));
             a.save();
             a.msg = "New link created. The old link no longer works.".into();
         }
-        if ui.button("Stop sharing").clicked() { a.tunnel.stop(); *a.server.link.lock().unwrap() = None; }
+        if ui.button("Stop sharing").clicked() {
+            a.tunnel.stop();
+            a.settings.auto_link = false;
+            a.save();
+            if let Ok(mut link) = a.server.link.lock() { *link = None; }
+        }
     } else {
         ui.separator();
-        ui.label("1. Create a free account at ngrok.com and copy your Authtoken.");
-        ui.label("2. Paste it here:");
-        ui.add(egui::TextEdit::singleline(&mut a.authtoken_input).password(true).hint_text("ngrok authtoken").desired_width(f32::INFINITY));
-        ui.label("3. (Optional) your free static domain from ngrok, so the link never changes:");
-        ui.add(egui::TextEdit::singleline(&mut a.domain_input).hint_text("name.ngrok-free.app").desired_width(f32::INFINITY));
-        if ui.checkbox(&mut a.settings.auto_link, "Start automatically when the app opens").changed() { a.save(); }
+        if cfg!(target_os = "android") {
+            ui.label("Aether3D hosts MCP on this device, but Cloudflare does not provide a cloudflared app binary for Android. Public links need a desktop relay running cloudflared.");
+        } else {
+            ui.label("1. Install cloudflared and make sure it is on PATH.");
+            ui.label("2. Tap Start free link. No ngrok token or Cloudflare account is required.");
+            ui.label("3. Copy the HTTPS URL above into your AI app.");
+            ui.label(RichText::new("Free Quick Tunnel URLs are temporary and change when restarted.").weak());
+        }
+        ui.add_enabled_ui(!cfg!(target_os = "android"), |ui| {
+            if ui.checkbox(&mut a.settings.auto_link, "Start the tunnel automatically when Aether3D opens").changed() { a.save(); }
+        });
         let busy = status == Status::Connecting;
-        if ui.add_enabled(!busy && !a.authtoken_input.trim().is_empty(), Button::new("Create link")).clicked() { a.start_tunnel(); }
+        if ui.add_enabled(!busy && !cfg!(target_os = "android"), Button::new("Start free Cloudflare link")).clicked() { a.start_tunnel(); }
     }
     ui.separator();
-    ui.label("Keep this app open while the AI works (the link pauses if Android closes the app).");
+    ui.label("Keep Aether3D open while the AI works. The local MCP server and tunnel run from this app.");
     if !a.msg.is_empty() { ui.label(a.msg.clone()); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn test_dir() -> PathBuf {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("aether3d_projects_{}_{}", std::process::id(), stamp))
+    }
+
+    #[test]
+    fn saved_projects_can_be_reopened_and_new_projects_clear_the_scene() {
+        let root = test_dir();
+        let server = Server::new(Arc::new(Mutex::new(Document::new())), root.clone());
+        let mut app = AppCtx::new(root.join("settings"), root.clone(), Settings::default(), server);
+        let mut source = Document::new();
+        source.edit(|scene| { scene.add(Primitive::Cube, None, Transform::default(), [0.8, 0.8, 0.8]); Ok(()) }).unwrap();
+
+        app.project_name = "Workshop".into();
+        app.save_project(&source);
+        assert_eq!(app.projects, ["Workshop.aether.json"]);
+
+        let mut reopened = Document::new();
+        let saved_name = app.projects[0].clone();
+        app.load_project(&mut reopened, &saved_name);
+        assert_eq!(reopened.scene.objects.len(), 1);
+        assert!(!app.show_welcome);
+
+        app.new_project(&mut reopened);
+        assert!(reopened.scene.objects.is_empty());
+        assert!(!app.show_welcome);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

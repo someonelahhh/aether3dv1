@@ -9,11 +9,9 @@ pub enum Preset { #[default] Auto, Low, Medium, High }
 pub struct Settings {
     /// Secret that protects the public MCP link and file transfer.
     pub token: String,
-    pub ngrok_authtoken: String,
-    pub ngrok_domain: String,
     pub preset: Preset,
     pub first_run_done: bool,
-    /// Start the public link automatically when the app opens (only if an authtoken is saved).
+    /// Start the Cloudflare Quick Tunnel automatically when the app opens.
     pub auto_link: bool,
 }
 
