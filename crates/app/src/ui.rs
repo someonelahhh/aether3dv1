@@ -19,7 +19,8 @@ pub struct AppCtx {
     pub data_dir: PathBuf, pub root: PathBuf, pub settings: Settings,
     pub device: DeviceInfo, pub profile: Profile, pub server: Server, pub tunnel: Tunnel,
     pub files: Vec<(String, u64)>, pub msg: String, pub show_device: bool, pub profile_changed: bool,
-    pub projects: Vec<String>, pub project_name: String, pub show_welcome: bool, pub show_save: bool, pub show_project_picker: bool,
+    pub projects: Vec<String>, pub project_name: String, pub show_welcome: bool, pub show_save: bool,
+    pub saved_path: Option<PathBuf>,
 }
 
 impl AppCtx {
@@ -27,7 +28,7 @@ impl AppCtx {
         Self {
             data_dir, root, settings, device: DeviceInfo::default(), profile: device::profile_for(Tier::Medium, 60.0), server,
             tunnel: Tunnel::default(), files: vec![], projects: vec![], project_name: "Untitled".into(),
-            msg: String::new(), show_device: false, show_welcome: true, show_save: false, show_project_picker: false, profile_changed: false,
+            msg: String::new(), show_device: false, show_welcome: true, show_save: false, saved_path: None, profile_changed: false,
         }
     }
     pub fn set_device(&mut self, d: DeviceInfo) {
@@ -43,8 +44,14 @@ impl AppCtx {
         if let Ok(mut link) = self.server.link.lock() { *link = None; }
         self.tunnel.start(crate::MCP_PORT, self.server.link.clone());
     }
-    fn mcp_url(&self) -> Option<String> {
+    fn public_mcp_url(&self) -> Option<String> {
         if let Status::Online(u) = self.tunnel.status() { Some(format!("{}/mcp/{}", u.trim_end_matches('/'), self.settings.token)) } else { None }
+    }
+    fn local_mcp_url(&self) -> Option<String> {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect("1.1.1.1:53").ok()?;
+        let ip = socket.local_addr().ok()?.ip();
+        (ip.is_ipv4() && !ip.is_loopback()).then(|| format!("http://{ip}:{}/mcp/{}", crate::MCP_PORT, self.settings.token))
     }
     pub fn refresh_files(&mut self) {
         let mut out = vec![];
@@ -55,7 +62,7 @@ impl AppCtx {
                 if p.is_dir() { if depth < 3 { walk(&p, root, out, depth + 1); } }
                 else if let Ok(rel) = p.strip_prefix(root) {
                     let name = rel.to_string_lossy().to_string();
-                    if formats::FORMATS.contains(&formats::ext_of(&name).as_str()) { out.push((name, e.metadata().map(|m| m.len()).unwrap_or(0))); }
+                    if name.ends_with(".aether.json") || formats::FORMATS.contains(&formats::ext_of(&name).as_str()) { out.push((name, e.metadata().map(|m| m.len()).unwrap_or(0))); }
                 }
             }
         }
@@ -95,6 +102,7 @@ impl AppCtx {
         match result {
             Ok(()) => {
                 self.msg = format!("Project saved: projects/{name}.aether.json");
+                self.saved_path = Some(path);
                 self.project_name = name.into();
                 self.refresh_files();
                 self.show_save = false;
@@ -129,9 +137,9 @@ impl AppCtx {
     }
 }
 
-pub struct UiState { pub viewport: (f32, f32, f32, f32), pub tab: Tab, editing: bool, pub mode: GizmoMode, pub edit: EditState, pub drag_axis: Option<usize>, pub app: AppCtx, pub hud: Hud }
+pub struct UiState { pub viewport: (f32, f32, f32, f32), pub tab: Tab, editing: bool, pub mode: GizmoMode, pub edit: EditState, pub drag_axis: Option<usize>, pub app: AppCtx, pub hud: Hud, pub camera_step: (f32, f32, f32) }
 impl UiState {
-    pub fn new(app: AppCtx) -> Self { Self { viewport: (0.0, 0.0, 0.0, 0.0), tab: Tab::Outliner, editing: false, mode: GizmoMode::Move, edit: EditState::default(), drag_axis: None, app, hud: Hud::default() } }
+    pub fn new(app: AppCtx) -> Self { Self { viewport: (0.0, 0.0, 0.0, 0.0), tab: Tab::Outliner, editing: false, mode: GizmoMode::Move, edit: EditState::default(), drag_axis: None, app, hud: Hud::default(), camera_step: (0.0, 0.0, 0.0) } }
 }
 
 /// Space reserved for the Android status bar.
@@ -167,6 +175,7 @@ fn mode_buttons(ui: &mut Ui, st: &mut UiState, allow_rotate: bool) {
 }
 
 pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
+    st.camera_step = (0.0, 0.0, 0.0);
     if !ctx.wants_keyboard_input() {
         if ctx.input(|i| i.key_pressed(Key::Delete)) { if st.edit.active { edit::delete(d, &mut st.edit) } else { delete(d) } }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Z)) { d.undo(); }
@@ -237,6 +246,22 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
     let avail = ctx.available_rect();
     let ppp0 = ctx.pixels_per_point();
     st.viewport = (avail.min.x * ppp0, avail.min.y * ppp0, avail.width() * ppp0, avail.height() * ppp0);
+    egui::Area::new(egui::Id::new("camera_controls"))
+        .fixed_pos(egui::pos2(avail.left() + 12.0, avail.bottom() - 92.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.label(RichText::new("Camera").small().strong());
+                ui.horizontal(|ui| {
+                    if ui.button("←").clicked() { st.camera_step.0 = -1.0; }
+                    if ui.button("→").clicked() { st.camera_step.0 = 1.0; }
+                    if ui.button("↑").clicked() { st.camera_step.1 = 1.0; }
+                    if ui.button("↓").clicked() { st.camera_step.1 = -1.0; }
+                    if ui.button("− Back").clicked() { st.camera_step.2 = -1.0; }
+                    if ui.button("+ Forward").clicked() { st.camera_step.2 = 1.0; }
+                });
+            });
+        });
     egui::Area::new(egui::Id::new("hud")).fixed_pos(egui::pos2(avail.right() - 215.0, avail.top() + 6.0)).interactable(false).order(egui::Order::Foreground).show(ctx, |ui| {
         let h = st.hud;
         let col = if h.fps <= 0.0 { Color32::GRAY } else if h.fps >= h.target * 0.9 { Color32::from_rgb(110, 230, 120) } else if h.fps >= h.target * 0.6 { Color32::from_rgb(240, 210, 80) } else { Color32::from_rgb(240, 90, 80) };
@@ -260,6 +285,31 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
                 if ui.button("Save").clicked() { st.app.save_project(d); }
             });
         });
+    }
+
+    if let Some(path) = st.app.saved_path.clone() {
+        egui::Window::new("Export complete")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("✓  Saved successfully").size(21.0).strong().color(Color32::from_rgb(110, 230, 120)));
+                    ui.add_space(8.0);
+                    ui.label(path.display().to_string());
+                    if cfg!(target_os = "android") {
+                        ui.label(RichText::new("Android will open the system folder browser at this location.").weak());
+                    }
+                    ui.add_space(18.0);
+                    if ui.add_sized([180.0, 44.0], Button::new("Buka")).clicked() {
+                        match crate::platform::open_folder(path.parent().unwrap_or(&path)) {
+                            Ok(()) => st.app.saved_path = None,
+                            Err(e) => st.app.msg = format!("Could not open storage folder: {e}"),
+                        }
+                    }
+                    if ui.small_button("Tutup").clicked() { st.app.saved_path = None; }
+                });
+            });
     }
 
     if st.app.show_welcome {
@@ -305,46 +355,54 @@ fn welcome_screen(ctx: &Context, d: &mut Document, app: &mut AppCtx, tab: &mut T
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             ui.set_min_size(screen.size());
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(205));
-            ui.vertical_centered(|ui| {
-                ui.add_space((screen.height() * 0.08).clamp(24.0, 72.0));
-                ui.label(RichText::new("AETHER3D").size(18.0).strong().color(Color32::from_rgb(115, 177, 255)));
-                ui.heading(RichText::new("What would you like to create?").size(30.0));
-                ui.label("Start a model, open a saved project, or import a 3D file.");
-                ui.add_space(20.0);
+            ui.painter().rect_filled(screen, 0.0, Color32::from_rgb(19, 22, 29));
+            egui::Frame::none().inner_margin(egui::Margin::symmetric(28.0, 22.0)).show(ui, |ui| {
+                ui.set_min_size(screen.size() - egui::vec2(56.0, 44.0));
                 ui.horizontal(|ui| {
-                    let width = ((screen.width() - 96.0) / 3.0).clamp(180.0, 260.0);
-                    if ui.add_sized([width, 76.0], Button::new("＋  New project\nStart with an empty scene")).clicked() {
-                        app.new_project(d);
-                    }
-                    if ui.add_sized([width, 76.0], Button::new("↻  Continue project\nOpen a saved scene")).clicked() {
-                        app.refresh_files();
-                        app.show_project_picker = true;
-                    }
-                    if ui.add_sized([width, 76.0], Button::new("⇧  Import 3D file\nGLB, OBJ, FBX and more")).clicked() {
-                        app.refresh_files();
-                        app.show_welcome = false;
-                        *tab = Tab::Files;
-                        app.msg = "Choose a file below to import it into your scene.".into();
-                    }
-                });
-                if app.show_project_picker && !app.projects.is_empty() {
-                    ui.add_space(18.0);
-                    ui.label(RichText::new("Choose a saved project").strong());
-                    ui.horizontal_wrapped(|ui| {
-                        for name in app.projects.clone() {
-                            if ui.button(&name).clicked() { app.load_project(d, &name); }
+                    ui.label(RichText::new("AETHER3D").strong().color(Color32::from_rgb(115, 177, 255)));
+                    ui.separator();
+                    ui.heading(RichText::new("Projects").size(28.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Import project").clicked() {
+                            app.refresh_files();
+                            app.show_welcome = false;
+                            *tab = Tab::Files;
+                            app.msg = "Choose an importable 3D file from the Files panel.".into();
                         }
+                        if ui.button("＋  New project").clicked() { app.new_project(d); }
                     });
-                } else if app.show_project_picker {
-                    ui.add_space(14.0);
-                    ui.label(RichText::new("No saved projects yet. Create a project and use Save project in the toolbar.").weak());
-                } else if app.projects.is_empty() {
-                    ui.add_space(14.0);
-                    ui.label(RichText::new("Saved projects will appear here. Use Save project in the toolbar.").weak());
+                });
+                ui.add_space(18.0);
+                ui.label(RichText::new("Continue working").strong());
+                ui.add_space(8.0);
+                egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for name in app.projects.clone() {
+                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                                ui.set_min_width(210.0);
+                                if ui.add_sized([210.0, 118.0], Button::new(RichText::new("◈").size(42.0).color(Color32::from_rgb(115, 177, 255)))).clicked() {
+                                    app.load_project(d, &name);
+                                }
+                                if ui.add_sized([210.0, 34.0], Button::new(RichText::new(name.trim_end_matches(".aether.json")).strong())).clicked() {
+                                    app.load_project(d, &name);
+                                }
+                            });
+                        }
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.set_min_width(210.0);
+                            if ui.add_sized([210.0, 118.0], Button::new(RichText::new("+").size(42.0))).clicked() {
+                                app.new_project(d);
+                            }
+                            if ui.add_sized([210.0, 34.0], Button::new("Create a new project")).clicked() {
+                                app.new_project(d);
+                            }
+                        });
+                    });
+                });
+                if app.projects.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("No saved projects yet. Create a new project to get started.").weak());
                 }
-                ui.add_space(12.0);
-                if ui.small_button("Open editor").clicked() { app.show_welcome = false; }
             });
         });
 }
@@ -485,6 +543,7 @@ fn files_tab(ui: &mut Ui, d: &mut Document, a: &mut AppCtx) {
                 let rel = format!("exports/scene.{ext}");
                 match formats::export(&d.scene, ext).and_then(|b| { let p = a.root.join(&rel); if let Some(dir) = p.parent() { let _ = std::fs::create_dir_all(dir); } std::fs::write(&p, &b).map(|_| b.len()).map_err(|e| e.to_string()) }) {
                     Ok(n) => {
+                        a.saved_path = Some(a.root.join(&rel));
                         a.msg = format!("Exported {rel} ({} KB) to {}", n / 1024 + 1, a.root.display());
                         if let (Some(base), t) = (a.server.link.lock().ok().and_then(|l| l.clone()), a.settings.token.clone()) { a.msg += &format!("\nDownload link: {}/files/{t}/{rel}", base.trim_end_matches('/')); }
                     }
@@ -500,7 +559,7 @@ fn files_tab(ui: &mut Ui, d: &mut Document, a: &mut AppCtx) {
         ui.label(RichText::new("Import").strong());
         if ui.button("Refresh").clicked() { a.refresh_files(); }
     });
-    ui.label("Put .glb .gltf .fbx .obj .stl .usda files in the workspace folder (or upload through the AI link), then tap one:");
+    ui.label("Choose a saved .aether.json project or a 3D file from the workspace folder:");
     let files = a.files.clone();
     if files.is_empty() { ui.label("(no importable files found yet)"); }
     for (name, size) in files {
@@ -508,8 +567,15 @@ fn files_tab(ui: &mut Ui, d: &mut Document, a: &mut AppCtx) {
             let res = (|| -> Result<usize, String> {
                 let p = a.root.join(&name);
                 if std::fs::metadata(&p).map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 { return Err("file too large (max 64 MB)".into()); }
-                let items = formats::import(&std::fs::read(&p).map_err(|e| e.to_string())?, &formats::ext_of(&name))?;
-                d.edit(|s| Ok(s.add_imported(items))).map(|ids| ids.len())
+                let contents = std::fs::read(&p).map_err(|e| e.to_string())?;
+                if name.ends_with(".aether.json") {
+                    let before = d.scene.objects.len();
+                    d.load_json(std::str::from_utf8(&contents).map_err(|e| e.to_string())?)?;
+                    Ok(d.scene.objects.len().saturating_sub(before))
+                } else {
+                    let items = formats::import(&contents, &formats::ext_of(&name))?;
+                    d.edit(|s| Ok(s.add_imported(items))).map(|ids| ids.len())
+                }
             })();
             a.msg = match res { Ok(n) => format!("Imported {n} object(s) from {name}"), Err(e) => e };
         }
@@ -518,7 +584,7 @@ fn files_tab(ui: &mut Ui, d: &mut Document, a: &mut AppCtx) {
 
 fn ai_tab(ui: &mut Ui, a: &mut AppCtx) {
     ui.heading("Connect an AI app");
-    ui.label("The MCP server is built into Aether3D. A free Cloudflare Quick Tunnel gives your AI app a public HTTPS address.");
+    ui.label("Aether3D hosts MCP itself. Use the same-Wi-Fi address below, or create a public Cloudflare link on desktop.");
     ui.add_space(8.0);
     let status = a.tunnel.status();
     match &status {
@@ -527,11 +593,22 @@ fn ai_tab(ui: &mut Ui, a: &mut AppCtx) {
         Status::Online(_) => { ui.label(RichText::new("Status: connected").color(Color32::from_rgb(110, 230, 120))); }
         Status::Error(e) => { ui.label(RichText::new(format!("Connection error: {e}")).color(Color32::from_rgb(240, 90, 80))); }
     }
-    if let Some(url) = a.mcp_url() {
-        ui.label(RichText::new("MCP connector URL").strong());
+    if let Some(url) = a.local_mcp_url() {
+        ui.label(RichText::new("Local network MCP URL").strong());
         ui.add(egui::Label::new(RichText::new(&url).monospace()).wrap(true));
-        if ui.add_sized([ui.available_width(), 40.0], Button::new("Copy link")).clicked() { let mut m = String::new(); copy(ui, &url, &mut m); a.msg = m; }
-        ui.label("Paste this URL into your AI app's custom MCP connector. Keep it private: anyone with it can edit your scene.");
+        if ui.add_sized([ui.available_width(), 40.0], Button::new("Copy Wi-Fi MCP URL")).clicked() { let mut m = String::new(); copy(ui, &url, &mut m); a.msg = m; }
+        ui.label("Works with an MCP client on the same Wi-Fi network. The URL is private; anyone holding it can edit this scene.");
+        ui.label(RichText::new("For clients requiring HTTPS, use the public Cloudflare link on a desktop computer.").weak());
+    } else {
+        ui.label("Could not detect a Wi-Fi address. Connect this device to a network, then reopen this tab.");
+    }
+
+    if let Some(url) = a.public_mcp_url() {
+        ui.separator();
+        ui.label(RichText::new("Public MCP URL").strong());
+        ui.add(egui::Label::new(RichText::new(&url).monospace()).wrap(true));
+        if ui.add_sized([ui.available_width(), 40.0], Button::new("Copy public link")).clicked() { let mut m = String::new(); copy(ui, &url, &mut m); a.msg = m; }
+        ui.label("Keep it private: anyone with this URL can edit your scene.");
         if ui.button("Make a new link (disables the old one)").clicked() {
             a.settings.token = random_token();
             a.server.set_token(Some(a.settings.token.clone()));
@@ -544,24 +621,26 @@ fn ai_tab(ui: &mut Ui, a: &mut AppCtx) {
             a.save();
             if let Ok(mut link) = a.server.link.lock() { *link = None; }
         }
-    } else {
+    } else if !cfg!(target_os = "android") {
         ui.separator();
-        if cfg!(target_os = "android") {
-            ui.label("Aether3D hosts MCP on this device, but Cloudflare does not provide a cloudflared app binary for Android. Public links need a desktop relay running cloudflared.");
-        } else {
-            ui.label("1. Install cloudflared and make sure it is on PATH.");
-            ui.label("2. Tap Start free link. No ngrok token or Cloudflare account is required.");
-            ui.label("3. Copy the HTTPS URL above into your AI app.");
-            ui.label(RichText::new("Free Quick Tunnel URLs are temporary and change when restarted.").weak());
+        ui.label(RichText::new("Public HTTPS link (desktop)").strong());
+        if let Status::Error(ref error) = status {
+            ui.label(RichText::new(error).color(Color32::from_rgb(240, 90, 80)));
         }
-        ui.add_enabled_ui(!cfg!(target_os = "android"), |ui| {
+        ui.label("Install cloudflared on this computer and make sure it is on PATH. The free Quick Tunnel does not need a domain or account.");
+        ui.label(RichText::new("The public HTTPS address is temporary and changes when restarted.").weak());
+        ui.add_enabled_ui(true, |ui| {
             if ui.checkbox(&mut a.settings.auto_link, "Start the tunnel automatically when Aether3D opens").changed() { a.save(); }
         });
-        let busy = status == Status::Connecting;
-        if ui.add_enabled(!busy && !cfg!(target_os = "android"), Button::new("Start free Cloudflare link")).clicked() { a.start_tunnel(); }
+        if ui.add_enabled(status != Status::Connecting, Button::new("Start free Cloudflare link")).clicked() { a.start_tunnel(); }
+    } else {
+        ui.separator();
+        ui.label(RichText::new("Why is there no public link on Android?").strong());
+        ui.label("The MCP server is running, but Cloudflare Quick Tunnel needs the cloudflared program. That program is not included in this Android app, so the public-link button cannot work here.");
+        ui.label("Use the Wi-Fi URL above with an MCP client on the same network. For a public HTTPS URL, run Aether3D on a desktop with cloudflared installed.");
     }
     ui.separator();
-    ui.label("Keep Aether3D open while the AI works. The local MCP server and tunnel run from this app.");
+    ui.label("Keep Aether3D open while the AI works. The app must remain on the same Wi-Fi for the local link.");
     if !a.msg.is_empty() { ui.label(a.msg.clone()); }
 }
 

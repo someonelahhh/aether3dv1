@@ -9,9 +9,10 @@ Architecture is inspired by rustudio (editor + engine + MCP server). No rustudio
 - **Formats (import + export):** GLB, GLTF, FBX (binary), OBJ, STL, USD (ASCII .usda/.usd). Import also reads node hierarchies (glTF/USD) and diffuse colors.
   **.blend is not supported** (Blender's private binary format). Blender opens all formats above; `tools/to_blend.py` converts to .blend when you have Blender.
 - **Landscape editor:** the Android app opens in landscape. A clear project start screen offers new, saved, and imported projects; use **Save project** to keep a scene on the device.
-- **AI over MCP, no ngrok:** the MCP server runs inside Aether3D. On desktop, install `cloudflared` and use **AI Link > Start free Cloudflare link** to create a public HTTPS Quick Tunnel, then copy its `https://.../mcp/<secret>` URL into your AI app as a custom MCP connector. No account or authtoken is required; the free URL changes when the app restarts.
-  Cloudflare does not provide a `cloudflared` app binary for Android, so the public tunnel is currently desktop-only. Android still runs the local MCP server.
-  The same link carries file transfer: `GET/PUT https://.../files/<secret>/<path>`.
+- **Camera navigation:** drag with the right or middle mouse button to pan; on touchscreens, drag with two fingers to pan and pinch to zoom. WASD moves forward/back/left/right, Q/E moves up/down, and on-screen controls are available.
+- **AI over MCP, no ngrok:** the MCP server runs inside Aether3D and shows a token-protected Wi-Fi URL for MCP clients on the same network. On desktop, install `cloudflared` and use **AI Link > Start free Cloudflare link** to create a public HTTPS Quick Tunnel. The free public URL changes when restarted.
+  Android can provide a same-Wi-Fi MCP URL, but does not include Cloudflare's `cloudflared` executable, so a public HTTPS tunnel must run on a desktop.
+  The matching base URL also carries file transfer: `GET/PUT <base>/files/<secret>/<path>`.
 - **AI can build lots of geometry:** `create_objects` (up to 500 objects per undo step), raw `mesh` data, `lathe`, `prism` (any polygon), `torus`, `grid` terrain, plus mesh editing tools.
 - **Device check on first launch:** reads RAM, cores, GPU, backend, refresh rate; picks a tier (Low/Medium/High) and tunes render resolution, frame-rate target and a triangle/object budget. Resolution then adapts live. Change it in the **Device** tab.
 - **FPS counter** is always on screen (FPS, frame time, render resolution, triangles).
@@ -47,7 +48,7 @@ Install `cloudflared` and add it to `PATH` before starting the desktop app to us
 Files you export live in the app's folder: `Android/data/dev.aether3d.app/files/exports/` (Files app), or download them with the link shown after exporting.
 
 ## Security defaults
-- The local server listens on loopback only and always requires the secret. The public link is only active while you press *Create link*; *Make a new link* revokes the old one instantly.
+- The app-hosted server listens on network interfaces and always requires the secret. Share the Wi-Fi URL only with trusted MCP clients; *Make a new link* revokes old URLs instantly. The desktop public link is only active while its tunnel runs.
 - Up to 16 simultaneous connections; uploads max 64 MB.
 - Requests with a non-local `Origin` header are rejected (DNS-rebinding guard).
 - File tools (`export_obj`, `save_scene`, `load_scene`) are confined to the workspace folder: no absolute paths, no `..`.

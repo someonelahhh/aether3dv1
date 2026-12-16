@@ -45,19 +45,35 @@ struct Vertex { p: [f32; 3], n: [f32; 3], c: [f32; 3] }
 #[repr(C)] #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniforms { vp: [[f32; 4]; 4], light: [f32; 4] }
 
-struct Cam { yaw: f32, pitch: f32, dist: f32 }
+struct Cam { yaw: f32, pitch: f32, dist: f32, target: Vec3 }
 impl Cam {
-    fn eye(&self) -> Vec3 { Vec3::new(self.yaw.cos() * self.pitch.cos(), self.pitch.sin(), self.yaw.sin() * self.pitch.cos()) * self.dist }
+    fn offset(&self) -> Vec3 { Vec3::new(self.yaw.cos() * self.pitch.cos(), self.pitch.sin(), self.yaw.sin() * self.pitch.cos()) * self.dist }
+    fn eye(&self) -> Vec3 { self.target + self.offset() }
     /// Projection that frames the scene in the free area (x, y, w, h in pixels) between the toolbar and the bottom panel.
     fn vp(&self, w: f32, h: f32, r: (f32, f32, f32, f32)) -> Mat4 {
         let (rx, ry, rw, rh) = if r.2 > 8.0 && r.3 > 8.0 { r } else { (0.0, 0.0, w, h) };
         let (cx, cy) = ((rx + rw / 2.0) / w * 2.0 - 1.0, 1.0 - (ry + rh / 2.0) / h * 2.0);
         let fit = Mat4::from_translation(Vec3::new(cx, cy, 0.0)) * Mat4::from_scale(Vec3::new(rw / w, rh / h, 1.0));
-        fit * Mat4::perspective_rh(0.9, rw / rh, 0.05, 500.0) * Mat4::look_at_rh(self.eye(), Vec3::ZERO, Vec3::Y)
+        fit * Mat4::perspective_rh(0.9, rw / rh, 0.05, 500.0) * Mat4::look_at_rh(self.eye(), self.target, Vec3::Y)
     }
     fn view(&self, w: f32, h: f32, r: (f32, f32, f32, f32)) -> gizmo::View { gizmo::View { vp: self.vp(w, h, r), eye: self.eye(), w, h } }
     fn orbit(&mut self, dx: f64, dy: f64) { self.yaw -= dx as f32 * 0.01; self.pitch = (self.pitch + dy as f32 * 0.01).clamp(-1.5, 1.5); }
     fn zoom(&mut self, f: f32) { self.dist = (self.dist * f).clamp(0.5, 200.0); }
+    fn pan(&mut self, dx: f64, dy: f64, viewport_height: f32) {
+        let forward = -self.offset().normalize();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        let units_per_pixel = 2.0 * self.dist * 0.9_f32.tan() / viewport_height.max(1.0);
+        self.target += right * (-dx as f32 * units_per_pixel) + up * (dy as f32 * units_per_pixel);
+    }
+    fn move_local(&mut self, right: f32, up: f32, forward: f32) {
+        let direction = -self.offset().normalize();
+        let side = direction.cross(Vec3::Y).normalize_or_zero();
+        let vertical = side.cross(direction).normalize_or_zero();
+        let step = (self.dist * 0.12).max(0.1);
+        let movement = (side * right + vertical * up + direction * forward) * step;
+        self.target += movement;
+    }
 }
 
 struct Egui { ctx: egui::Context, state: egui_winit::State, rend: egui_wgpu::Renderer }
@@ -271,7 +287,7 @@ impl Gfx {
 
 pub struct Backend { pub doc: Shared, pub server: Server, pub settings: settings::Settings, pub data_dir: PathBuf, pub root: PathBuf }
 
-/// Loads settings, creates an empty scene and starts the local MCP server on 127.0.0.1:7878.
+/// Loads settings, creates an empty scene and starts the token-protected MCP server on port 7878.
 pub fn start_backend(data_dir: PathBuf, root: PathBuf) -> Backend {
     let settings = settings::Settings::load(&data_dir);
     let _ = std::fs::create_dir_all(&root);
@@ -280,13 +296,13 @@ pub fn start_backend(data_dir: PathBuf, root: PathBuf) -> Backend {
     let server = Server::new(doc.clone(), root.clone());
     server.set_token(Some(settings.token.clone()));
     let srv = server.clone();
-    std::thread::spawn(move || { if let Err(e) = serve_http(srv, std::net::SocketAddr::from(([127, 0, 0, 1], MCP_PORT))) { log::error!("MCP server: {e}"); } });
+    std::thread::spawn(move || { if let Err(e) = serve_http(srv, std::net::SocketAddr::from(([0, 0, 0, 0], MCP_PORT))) { log::error!("MCP server: {e}"); } });
     Backend { doc, server, settings, data_dir, root }
 }
 
 /// Tap-vs-drag tracking shared by mouse and touch.
 #[derive(Default)]
-struct Input { touches: HashMap<u64, (f64, f64)>, mdown: bool, mpos: (f64, f64), press: bool, moved: f64, drag: bool }
+struct Input { touches: HashMap<u64, (f64, f64)>, mdown: bool, panning: bool, mpos: (f64, f64), press: bool, moved: f64, drag: bool }
 impl Input {
     fn begin(&mut self) { self.press = true; self.moved = 0.0; }
     fn track(&mut self, dx: f64, dy: f64) { self.moved += dx.hypot(dy); }
@@ -336,7 +352,7 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
     let Backend { doc, server, settings, data_dir, root } = backend;
     let mut st = UiState::new(ui::AppCtx::new(data_dir, root, settings, server));
     let mut gfx: Option<Gfx> = None;
-    let mut cam = Cam { yaw: 0.8, pitch: 0.5, dist: 4.0 };
+    let mut cam = Cam { yaw: 0.8, pitch: 0.5, dist: 4.0, target: Vec3::ZERO };
     let mut inp = Input::default();
     let mut perf: Option<device::Perf> = None;
     let (mut last, mut next, mut interval) = (Instant::now(), Instant::now(), Duration::from_millis(16));
@@ -379,6 +395,10 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                             if let Some(sc) = pf.tick(dt) { g.set_scale(sc); }
                             st.hud = ui::Hud { fps: pf.fps, ms: pf.ms, scale: pf.scale, tris: g.tris, target: st.app.profile.target_fps };
                             g.draw(&cam, &doc, &mut st);
+                            let (right, up, forward) = st.camera_step;
+                            if right != 0.0 || up != 0.0 || forward != 0.0 {
+                                cam.move_local(right, up, forward);
+                            }
                         }
                     }
                     WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => match state {
@@ -394,15 +414,34 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                         }
                         _ => {}
                     },
+                    WindowEvent::MouseInput { state, button: MouseButton::Right | MouseButton::Middle, .. } => {
+                        inp.panning = state == ElementState::Pressed && !on_ui;
+                    }
                     WindowEvent::CursorMoved { position, .. } => {
                         let (dx, dy) = (position.x - inp.mpos.0, position.y - inp.mpos.1);
                         if inp.mdown && inp.drag { if let Some(g) = &gfx { gizmo_move(g, &mut st, &cam, &doc, (dx, dy)); } }
+                        else if inp.panning && !on_ui {
+                            let height = gfx.as_ref().map_or(720.0, |g| g.cfg.height as f32);
+                            cam.pan(dx, dy, height);
+                        }
                         else if inp.mdown && !on_ui { cam.orbit(dx, dy); inp.track(dx, dy); }
                         inp.mpos = (position.x, position.y);
                     }
                     WindowEvent::MouseWheel { delta, .. } if !on_ui => {
                         let y = match delta { MouseScrollDelta::LineDelta(_, y) => y, MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0 };
                         cam.zoom(1.0 - y * 0.1);
+                    }
+                    WindowEvent::KeyboardInput { event, .. } if !on_ui && event.state == ElementState::Pressed && !event.repeat => {
+                        use winit::keyboard::{KeyCode, PhysicalKey};
+                        match event.physical_key {
+                            PhysicalKey::Code(KeyCode::KeyW) => cam.move_local(0.0, 0.0, 1.0),
+                            PhysicalKey::Code(KeyCode::KeyS) => cam.move_local(0.0, 0.0, -1.0),
+                            PhysicalKey::Code(KeyCode::KeyA) => cam.move_local(-1.0, 0.0, 0.0),
+                            PhysicalKey::Code(KeyCode::KeyD) => cam.move_local(1.0, 0.0, 0.0),
+                            PhysicalKey::Code(KeyCode::KeyQ) => cam.move_local(0.0, -1.0, 0.0),
+                            PhysicalKey::Code(KeyCode::KeyE) => cam.move_local(0.0, 1.0, 0.0),
+                            _ => {}
+                        }
                     }
                     WindowEvent::Touch(t) => {
                         let p = (t.location.x, t.location.y);
@@ -423,6 +462,10 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                                     let d = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
                                     let (d0, d1) = (d(old, other), d(p, other));
                                     if d1 > 1.0 { cam.zoom((d0 / d1) as f32); }
+                                    let old_center = ((old.0 + other.0) * 0.5, (old.1 + other.1) * 0.5);
+                                    let new_center = ((p.0 + other.0) * 0.5, (p.1 + other.1) * 0.5);
+                                    let height = gfx.as_ref().map_or(720.0, |g| g.cfg.height as f32);
+                                    cam.pan(new_center.0 - old_center.0, new_center.1 - old_center.1, height);
                                 }
                             },
                             TouchPhase::Ended | TouchPhase::Cancelled => if inp.touches.remove(&t.id).is_some() && inp.touches.is_empty() {
@@ -438,6 +481,25 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
             _ => {}
         }
     }).unwrap();
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+
+    fn camera() -> Cam {
+        Cam { yaw: 0.8, pitch: 0.5, dist: 4.0, target: Vec3::ZERO }
+    }
+
+    #[test]
+    fn pan_and_local_movement_translate_the_camera_target() {
+        let mut cam = camera();
+        cam.pan(30.0, -12.0, 720.0);
+        assert!(cam.target.length() > 0.0);
+        let before = cam.target;
+        cam.move_local(0.0, 0.0, 1.0);
+        assert_ne!(cam.target, before);
+    }
 }
 
 #[cfg(target_os = "android")]
