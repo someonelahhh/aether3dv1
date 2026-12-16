@@ -24,6 +24,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-apk
         run: cargo install cargo-apk --locked
+      - name: Create temporary APK signing key
+        run: |
+          keystore="$RUNNER_TEMP/aether3d-ci.keystore"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          keytool -genkeypair \
+            -keystore "$keystore" \
+            -storetype PKCS12 \
+            -storepass "$password" \
+            -keypass "$password" \
+            -alias aether3d-ci \
+            -dname "CN=Aether3D CI" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000
+          {
+            echo "CARGO_APK_RELEASE_KEYSTORE=$keystore"
+            echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$password"
+          } >> "$GITHUB_ENV"
       - name: Build APK
         env:
           ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
