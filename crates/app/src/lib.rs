@@ -331,13 +331,23 @@ fn touch_in_camera_view(viewport: (f32, f32, f32, f32), scale: f64, p: (f64, f64
     let (x, y) = p;
     let (vx, vy, vw, vh) = viewport;
     let in_view = x >= vx as f64 && x < (vx + vw) as f64 && y >= vy as f64 && y < (vy + vh) as f64;
+    let hud = (
+        (vx + vw - 190.0 * scale as f32) as f64,
+        (vy + 6.0 * scale as f32) as f64,
+        190.0 * scale,
+        54.0 * scale,
+    );
     let joystick = (
         (vx + 18.0 * scale as f32) as f64,
         (vy + vh - 142.0 * scale as f32) as f64,
         112.0 * scale,
         136.0 * scale,
     );
-    in_view && !(x >= joystick.0 && x < joystick.0 + joystick.2 && y >= joystick.1 && y < joystick.1 + joystick.3)
+    let in_control = |rect: (f64, f64, f64, f64)| {
+        x >= rect.0 && x < rect.0 + rect.2 && y >= rect.1 && y < rect.1 + rect.3
+    };
+    let hud_visible = vw >= 340.0 * scale as f32;
+    in_view && !in_control(joystick) && !(hud_visible && in_control(hud))
 }
 
 fn gizmo_begin(g: &Gfx, st: &mut UiState, cam: &Cam, doc: &Shared, p: (f64, f64)) -> bool {
@@ -527,11 +537,12 @@ mod camera_tests {
     }
 
     #[test]
-    fn touch_camera_gesture_stays_out_of_panels_and_move_analog() {
+    fn touch_camera_gesture_stays_out_of_panels_and_controls() {
         let view = (100.0, 50.0, 1000.0, 600.0);
         assert!(touch_in_camera_view(view, 2.0, (500.0, 300.0)));
         assert!(!touch_in_camera_view(view, 2.0, (90.0, 300.0)));
         assert!(!touch_in_camera_view(view, 2.0, (248.0, 502.0)));
+        assert!(!touch_in_camera_view(view, 2.0, (750.0, 70.0)));
     }
 }
 

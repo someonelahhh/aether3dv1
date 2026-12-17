@@ -15,7 +15,10 @@ use std::{
 use tokio::io::copy_bidirectional;
 
 const HOST: &str = "localhost.run";
-const HOST_KEY: &str = "SHA256:FV8IMJ4IYjYUTnd6on7PqbRjaZf4c1EhhEBgeUdE94I";
+const HOST_KEYS: [&str; 2] = [
+    "SHA256:pG6qrBxubYfWa1Zadu/V0NUgjEDiBds/7e2xzte/QNM",
+    "SHA256:FV8IMJ4IYjYUTnd6on7PqbRjaZf4c1EhhEBgeUdE94I",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -85,7 +88,8 @@ impl Handler for TunnelHandler {
         &mut self,
         key: &PublicKey,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
-        let is_pinned = key.fingerprint(HashAlg::Sha256).to_string() == HOST_KEY;
+        let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+        let is_pinned = HOST_KEYS.contains(&fingerprint.as_str());
         async move { Ok(is_pinned) }
     }
 
@@ -323,6 +327,15 @@ impl Tunnel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_the_documented_ed25519_host_key() {
+        let key = PublicKey::from_openssh(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILVqOuSMnyeGDVO1lG6EaG5In/dXABCchhmHKkuRU2s9",
+        )
+        .unwrap();
+        assert_eq!(key.fingerprint(HashAlg::Sha256).to_string(), HOST_KEYS[0]);
+    }
 
     #[test]
     fn finds_only_https_localhost_run_addresses() {

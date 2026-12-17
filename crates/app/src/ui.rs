@@ -137,22 +137,30 @@ impl AppCtx {
     }
 }
 
-pub struct UiState { pub viewport: (f32, f32, f32, f32), pub tab: Tab, editing: bool, pub mode: GizmoMode, pub edit: EditState, pub drag_axis: Option<usize>, pub app: AppCtx, pub hud: Hud, pub camera_step: (f32, f32, f32) }
+pub struct UiState { pub viewport: (f32, f32, f32, f32), pub tab: Tab, pub drawer_open: bool, editing: bool, pub mode: GizmoMode, pub edit: EditState, pub drag_axis: Option<usize>, pub app: AppCtx, pub hud: Hud, pub camera_step: (f32, f32, f32) }
 impl UiState {
-    pub fn new(app: AppCtx) -> Self { Self { viewport: (0.0, 0.0, 0.0, 0.0), tab: Tab::Outliner, editing: false, mode: GizmoMode::Move, edit: EditState::default(), drag_axis: None, app, hud: Hud::default(), camera_step: (0.0, 0.0, 0.0) } }
+    pub fn new(app: AppCtx) -> Self { Self { viewport: (0.0, 0.0, 0.0, 0.0), tab: Tab::Outliner, drawer_open: true, editing: false, mode: GizmoMode::Move, edit: EditState::default(), drag_axis: None, app, hud: Hud::default(), camera_step: (0.0, 0.0, 0.0) } }
 }
 
 /// Space reserved for the Android status bar.
 const TOP_INSET: f32 = if cfg!(target_os = "android") { 28.0 } else { 0.0 };
 
 pub fn setup(ctx: &Context) {
-    ctx.set_visuals(egui::Visuals::dark());
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = Color32::from_rgb(20, 23, 30);
+    visuals.window_fill = Color32::from_rgb(25, 29, 37);
+    visuals.faint_bg_color = Color32::from_rgb(32, 37, 47);
+    visuals.extreme_bg_color = Color32::from_rgb(13, 16, 21);
+    visuals.selection.bg_fill = Color32::from_rgb(34, 91, 150);
+    ctx.set_visuals(visuals);
     ctx.style_mut(|s| {
-        s.spacing.interact_size.y = 38.0;
-        s.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        s.spacing.button_padding = egui::vec2(10.0, 6.0);
-        s.visuals.widgets.active.bg_fill = Color32::from_rgb(55, 119, 205);
-        s.visuals.selection.bg_fill = Color32::from_rgb(45, 98, 168);
+        s.spacing.interact_size.y = 34.0;
+        s.spacing.item_spacing = egui::vec2(6.0, 6.0);
+        s.spacing.button_padding = egui::vec2(9.0, 5.0);
+        s.visuals.widgets.active.bg_fill = Color32::from_rgb(45, 112, 184);
+        s.visuals.widgets.hovered.bg_fill = Color32::from_rgb(43, 52, 66);
+        s.visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 35, 44);
+        s.visuals.widgets.open.bg_fill = Color32::from_rgb(37, 45, 58);
     });
 }
 
@@ -192,54 +200,67 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
         if st.mode == GizmoMode::Rotate { st.mode = GizmoMode::Move; }
     }
 
-    egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-        ui.add_space(TOP_INSET);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Aether3D").strong().color(Color32::from_rgb(115, 177, 255)));
-            if ui.button("Projects").clicked() { st.app.refresh_files(); st.app.show_welcome = true; }
-            if ui.button("Save project").clicked() { st.app.show_save = true; }
-            ui.separator();
-            if st.edit.active {
-                if ui.button("Exit Edit").clicked() { st.edit.active = false; }
+    egui::TopBottomPanel::top("toolbar")
+        .frame(egui::Frame::none().fill(Color32::from_rgb(20, 23, 30)).inner_margin(egui::Margin::symmetric(12.0, 4.0)))
+        .show(ctx, |ui| {
+            ui.add_space(TOP_INSET);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("A3D").strong().color(Color32::from_rgb(115, 177, 255)));
                 ui.separator();
-                ui.selectable_value(&mut st.edit.sel_mode, SelMode::Vertex, "Vertex");
-                ui.selectable_value(&mut st.edit.sel_mode, SelMode::Edge, "Edge");
-                ui.selectable_value(&mut st.edit.sel_mode, SelMode::Face, "Face");
-                ui.toggle_value(&mut st.edit.additive, "Multi");
-                if ui.button("All").clicked() { edit::select_all(d, &mut st.edit); }
-                if ui.button("None").clicked() { st.edit.sel.clear(); }
-                ui.separator();
-                mode_buttons(ui, st, false);
-                ui.separator();
-                if ui.button("Extrude").clicked() { edit::extrude(d, &mut st.edit); }
-                if ui.button("Delete").clicked() { edit::delete(d, &mut st.edit); }
-                if ui.button("Subdivide").clicked() { edit::subdivide(d, &mut st.edit); }
-            } else {
-                ui.menu_button("+ Add", |ui| {
-                    for name in Primitive::NAMES { if ui.button(name).clicked() { add(d, name); ui.close_menu(); } }
+                egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Projects").clicked() { st.app.refresh_files(); st.app.show_welcome = true; }
+                        if ui.button("Save").clicked() { st.app.show_save = true; }
+                        ui.separator();
+                        if st.edit.active {
+                            if ui.button("Exit edit").clicked() { st.edit.active = false; }
+                            ui.selectable_value(&mut st.edit.sel_mode, SelMode::Vertex, "Vertex");
+                            ui.selectable_value(&mut st.edit.sel_mode, SelMode::Edge, "Edge");
+                            ui.selectable_value(&mut st.edit.sel_mode, SelMode::Face, "Face");
+                            ui.toggle_value(&mut st.edit.additive, "Multi");
+                            if ui.button("All").clicked() { edit::select_all(d, &mut st.edit); }
+                            if ui.button("None").clicked() { st.edit.sel.clear(); }
+                            ui.separator();
+                            mode_buttons(ui, st, false);
+                            if ui.button("Extrude").clicked() { edit::extrude(d, &mut st.edit); }
+                            if ui.button("Delete").clicked() { edit::delete(d, &mut st.edit); }
+                            if ui.button("Subdivide").clicked() { edit::subdivide(d, &mut st.edit); }
+                        } else {
+                            ui.menu_button("+ Add", |ui| {
+                                for name in Primitive::NAMES { if ui.button(name).clicked() { add(d, name); ui.close_menu(); } }
+                            });
+                            let has = d.selected.is_some();
+                            mode_buttons(ui, st, true);
+                            if ui.add_enabled(has, Button::new("Edit")).clicked() { st.edit.active = true; st.edit.sel.clear(); st.edit.msg.clear(); }
+                            if ui.add_enabled(has, Button::new("Duplicate")).clicked() { duplicate(d); }
+                            if ui.add_enabled(has, Button::new("Delete")).clicked() { delete(d); }
+                        }
+                        ui.separator();
+                        if ui.add_enabled(d.can_undo(), Button::new("Undo")).clicked() { d.undo(); }
+                        if ui.add_enabled(d.can_redo(), Button::new("Redo")).clicked() { d.redo(); }
+                    });
                 });
-                let has = d.selected.is_some();
-                ui.separator();
-                mode_buttons(ui, st, true);
-                ui.separator();
-                if ui.add_enabled(has, Button::new("Edit Mesh")).clicked() { st.edit.active = true; st.edit.sel.clear(); st.edit.msg.clear(); }
-                if ui.add_enabled(has, Button::new("Duplicate")).clicked() { duplicate(d); }
-                if ui.add_enabled(has, Button::new("Delete")).clicked() { delete(d); }
-            }
-            ui.separator();
-            if ui.add_enabled(d.can_undo(), Button::new("Undo")).clicked() { d.undo(); }
-            if ui.add_enabled(d.can_redo(), Button::new("Redo")).clicked() { d.redo(); }
+            });
         });
-    });
 
-    if ctx.available_rect().width() > ctx.available_rect().height() {
-        egui::SidePanel::right("panel").resizable(true).default_width(310.0).min_width(250.0).max_width(440.0).show(ctx, |ui| {
-            panel_contents(ui, d, st);
-        });
-    } else {
-        egui::TopBottomPanel::bottom("panel").resizable(true).default_height(220.0).min_height(150.0).show(ctx, |ui| {
-            panel_contents(ui, d, st);
-        });
+    let landscape = ctx.available_rect().width() > ctx.available_rect().height();
+    if st.drawer_open && !landscape {
+        let height = (ctx.available_rect().height() * 0.42).clamp(120.0, 250.0);
+        egui::TopBottomPanel::bottom("panel").resizable(true).default_height(height).min_height(110.0).max_height(280.0)
+            .frame(egui::Frame::none().fill(Color32::from_rgb(23, 27, 35)).inner_margin(egui::Margin::symmetric(12.0, 8.0)))
+            .show(ctx, |ui| panel_contents(ui, d, st));
+    }
+
+    egui::TopBottomPanel::bottom("navigation").exact_height(58.0)
+        .frame(egui::Frame::none().fill(Color32::from_rgb(17, 20, 26)).inner_margin(egui::Margin::symmetric(8.0, 4.0)))
+        .show(ctx, |ui| bottom_navigation(ui, st));
+
+    if st.drawer_open && landscape {
+        let width = drawer_width(ctx.available_rect().width());
+        egui::SidePanel::right("panel").resizable(true).default_width(width).min_width(180.0)
+            .max_width((ctx.available_rect().width() - 260.0).clamp(180.0, 360.0))
+            .frame(egui::Frame::none().fill(Color32::from_rgb(23, 27, 35)).inner_margin(egui::Margin::symmetric(12.0, 8.0)))
+            .show(ctx, |ui| panel_contents(ui, d, st));
     }
 
     // FPS counter: always visible
@@ -247,18 +268,20 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
     let ppp0 = ctx.pixels_per_point();
     st.viewport = (avail.min.x * ppp0, avail.min.y * ppp0, avail.width() * ppp0, avail.height() * ppp0);
     egui::Area::new(egui::Id::new("camera_joystick"))
-        .fixed_pos(egui::pos2(avail.left() + 18.0, avail.bottom() - 142.0))
+        .fixed_pos(egui::pos2(avail.left() + 18.0, (avail.bottom() - 142.0).max(avail.top() + 4.0)))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let movement = joystick(ui, "MOVE", "drag view to look", 52.0);
             st.camera_step = (movement.x, 0.0, -movement.y);
         });
-    egui::Area::new(egui::Id::new("hud")).fixed_pos(egui::pos2(avail.right() - 215.0, avail.top() + 6.0)).interactable(false).order(egui::Order::Foreground).show(ctx, |ui| {
-        let h = st.hud;
-        let col = if h.fps <= 0.0 { Color32::GRAY } else if h.fps >= h.target * 0.9 { Color32::from_rgb(110, 230, 120) } else if h.fps >= h.target * 0.6 { Color32::from_rgb(240, 210, 80) } else { Color32::from_rgb(240, 90, 80) };
-        let fps = if h.fps > 0.0 { format!("{:>3.0} FPS", h.fps) } else { " -- FPS".to_string() };
-        ui.label(RichText::new(format!("{fps} {:>4.1}ms\nres {:>3.0}%  {} tris", h.ms, h.scale * 100.0, if h.tris < 10_000 { h.tris.to_string() } else { format!("{:.1}k", h.tris as f32 / 1000.0) })).monospace().color(col).background_color(Color32::from_black_alpha(150)));
-    });
+    if avail.width() >= 340.0 {
+        egui::Area::new(egui::Id::new("hud")).fixed_pos(egui::pos2(avail.right() - 190.0, avail.top() + 6.0)).interactable(false).order(egui::Order::Foreground).show(ctx, |ui| {
+            let h = st.hud;
+            let col = if h.fps <= 0.0 { Color32::GRAY } else if h.fps >= h.target * 0.9 { Color32::from_rgb(110, 230, 120) } else if h.fps >= h.target * 0.6 { Color32::from_rgb(240, 210, 80) } else { Color32::from_rgb(240, 90, 80) };
+            let fps = if h.fps > 0.0 { format!("{:>3.0} FPS", h.fps) } else { " -- FPS".to_string() };
+            ui.label(RichText::new(format!("{fps} {:>4.1}ms\nres {:>3.0}%  {} tris", h.ms, h.scale * 100.0, if h.tris < 10_000 { h.tris.to_string() } else { format!("{:.1}k", h.tris as f32 / 1000.0) })).monospace().color(col).background_color(Color32::from_black_alpha(150)));
+        });
+    }
 
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("overlay")));
     let ppp = ctx.pixels_per_point();
@@ -304,7 +327,7 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
     }
 
     if st.app.show_welcome {
-        welcome_screen(ctx, d, &mut st.app, &mut st.tab);
+        welcome_screen(ctx, d, &mut st.app, &mut st.tab, &mut st.drawer_open);
     }
 
     if st.app.show_device && !st.app.show_welcome {
@@ -344,17 +367,50 @@ fn joystick(ui: &mut Ui, title: &str, subtitle: &str, radius: f32) -> egui::Vec2
     if response.dragged() { stick / base_radius } else { egui::Vec2::ZERO }
 }
 
+fn drawer_width(available: f32) -> f32 {
+    (available * 0.34).clamp(180.0, 340.0).min((available - 260.0).max(180.0))
+}
+
+fn bottom_navigation(ui: &mut Ui, st: &mut UiState) {
+    let tabs = [
+        (Tab::Outliner, "Scene"),
+        (Tab::Properties, "Props"),
+        (Tab::Files, "Files"),
+        (Tab::AiLink, "AI Link"),
+        (Tab::Device, "Device"),
+    ];
+    let button_width = (ui.available_width() / tabs.len() as f32).max(56.0);
+    ui.horizontal(|ui| {
+        for (tab, label) in tabs {
+            if ui.add_sized([button_width, 46.0], SelectableLabel::new(st.tab == tab, label)).clicked() {
+                if st.drawer_open && st.tab == tab {
+                    st.drawer_open = false;
+                } else {
+                    st.tab = tab;
+                    st.drawer_open = true;
+                }
+            }
+        }
+    });
+}
+
 fn panel_contents(ui: &mut Ui, d: &mut Document, st: &mut UiState) {
-    egui::ScrollArea::horizontal().id_source("tabs").show(ui, |ui| ui.horizontal(|ui| {
-        ui.selectable_value(&mut st.tab, Tab::Outliner, "Scene");
-        ui.selectable_value(&mut st.tab, Tab::Properties, "Properties");
-        ui.selectable_value(&mut st.tab, Tab::Files, "Files");
-        ui.selectable_value(&mut st.tab, Tab::AiLink, "AI Link");
-        ui.selectable_value(&mut st.tab, Tab::Device, "Device");
-    }));
+    ui.horizontal(|ui| {
+        let title = match st.tab {
+            Tab::Outliner => "Scene",
+            Tab::Properties => "Properties",
+            Tab::Files => "Files",
+            Tab::AiLink => "AI Link",
+            Tab::Device => "Device",
+        };
+        ui.heading(RichText::new(title).size(18.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("×").clicked() { st.drawer_open = false; }
+        });
+    });
     if st.edit.active { ui.label(format!("{} vertices selected  {}", st.edit.sel.len(), st.edit.msg)); }
     ui.separator();
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match st.tab {
+    egui::ScrollArea::vertical().id_source("drawer_content").auto_shrink([false, false]).show(ui, |ui| match st.tab {
         Tab::Outliner => outliner(ui, d),
         Tab::Properties => properties(ui, d, &mut st.editing, &mut st.edit.msg),
         Tab::Files => files_tab(ui, d, &mut st.app),
@@ -363,61 +419,62 @@ fn panel_contents(ui: &mut Ui, d: &mut Document, st: &mut UiState) {
     });
 }
 
-fn welcome_screen(ctx: &Context, d: &mut Document, app: &mut AppCtx, tab: &mut Tab) {
+fn welcome_screen(ctx: &Context, d: &mut Document, app: &mut AppCtx, tab: &mut Tab, drawer_open: &mut bool) {
     let screen = ctx.screen_rect();
     egui::Area::new(egui::Id::new("welcome_screen"))
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             ui.set_min_size(screen.size());
-            ui.painter().rect_filled(screen, 0.0, Color32::from_rgb(19, 22, 29));
-            egui::Frame::none().inner_margin(egui::Margin::symmetric(28.0, 22.0)).show(ui, |ui| {
-                ui.set_min_size(screen.size() - egui::vec2(56.0, 44.0));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("AETHER3D").strong().color(Color32::from_rgb(115, 177, 255)));
-                    ui.separator();
-                    ui.heading(RichText::new("Projects").size(28.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.set_max_size(screen.size());
+            egui::Frame::none().fill(Color32::from_rgb(17, 20, 27)).inner_margin(egui::Margin::symmetric(20.0, 14.0)).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_width((screen.width() - 40.0).max(240.0));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("AETHER3D").strong().color(Color32::from_rgb(115, 177, 255)));
+                        ui.separator();
+                        ui.heading(RichText::new("Projects").size(25.0));
                         if ui.button("Import project").clicked() {
                             app.refresh_files();
                             app.show_welcome = false;
                             *tab = Tab::Files;
+                            *drawer_open = true;
                             app.msg = "Choose an importable 3D file from the Files panel.".into();
                         }
-                        if ui.button("＋  New project").clicked() { app.new_project(d); }
+                        if ui.button("+ New project").clicked() { app.new_project(d); }
                     });
-                });
-                ui.add_space(18.0);
-                ui.label(RichText::new("Continue working").strong());
-                ui.add_space(8.0);
-                egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for name in app.projects.clone() {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Continue working").strong());
+                    ui.add_space(6.0);
+                    egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for name in app.projects.clone() {
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.set_min_width(190.0);
+                                    if ui.add_sized([190.0, 76.0], Button::new(RichText::new("◈").size(34.0).color(Color32::from_rgb(115, 177, 255)))).clicked() {
+                                        app.load_project(d, &name);
+                                    }
+                                    if ui.add_sized([190.0, 32.0], Button::new(RichText::new(name.trim_end_matches(".aether.json")).strong())).clicked() {
+                                        app.load_project(d, &name);
+                                    }
+                                });
+                            }
                             egui::Frame::group(ui.style()).show(ui, |ui| {
-                                ui.set_min_width(210.0);
-                                if ui.add_sized([210.0, 118.0], Button::new(RichText::new("◈").size(42.0).color(Color32::from_rgb(115, 177, 255)))).clicked() {
-                                    app.load_project(d, &name);
+                                ui.set_min_width(190.0);
+                                if ui.add_sized([190.0, 76.0], Button::new(RichText::new("+").size(34.0))).clicked() {
+                                    app.new_project(d);
                                 }
-                                if ui.add_sized([210.0, 34.0], Button::new(RichText::new(name.trim_end_matches(".aether.json")).strong())).clicked() {
-                                    app.load_project(d, &name);
+                                if ui.add_sized([190.0, 32.0], Button::new("Create new project")).clicked() {
+                                    app.new_project(d);
                                 }
                             });
-                        }
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.set_min_width(210.0);
-                            if ui.add_sized([210.0, 118.0], Button::new(RichText::new("+").size(42.0))).clicked() {
-                                app.new_project(d);
-                            }
-                            if ui.add_sized([210.0, 34.0], Button::new("Create a new project")).clicked() {
-                                app.new_project(d);
-                            }
                         });
                     });
+                    if app.projects.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("No saved projects yet. Create a new project to get started.").weak());
+                    }
                 });
-                if app.projects.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("No saved projects yet. Create a new project to get started.").weak());
-                }
             });
         });
 }
