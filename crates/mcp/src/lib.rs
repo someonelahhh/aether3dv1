@@ -461,7 +461,7 @@ fn conn(srv: &Server, mut s: TcpStream) -> io::Result<()> {
     r.read_line(&mut line)?;
     let mut it = line.split_whitespace();
     let (method, path) = (it.next().unwrap_or("").to_string(), it.next().unwrap_or("").to_string());
-    let (mut len, mut origin_ok, mut auth) = (0usize, true, None::<String>);
+    let (mut len, mut origin_ok, mut auth, mut accept) = (0usize, true, None::<String>, None::<String>);
     loop {
         let mut h = String::new();
         if r.read_line(&mut h)? == 0 || h.trim().is_empty() { break; }
@@ -471,6 +471,7 @@ fn conn(srv: &Server, mut s: TcpStream) -> io::Result<()> {
                 "content-length" => len = v.parse().unwrap_or(0),
                 "origin" => origin_ok = local_origin(v), // blocks DNS-rebinding from web pages
                 "authorization" => auth = Some(v.to_string()),
+                "accept" => accept = Some(v.to_ascii_lowercase()),
                 _ => {}
             }
         }
@@ -488,6 +489,16 @@ fn conn(srv: &Server, mut s: TcpStream) -> io::Result<()> {
     }
     let authed = if route == "/mcp" { token_ok(bearer) } else if let Some(t) = route.strip_prefix("/mcp/") { token_ok(Some(t)) } else { return reply(&mut s, 404, "{}") };
     if !authed { return reply(&mut s, 401, "{\"error\":\"unauthorized\"}"); }
+    if method == "GET" && accept.as_deref().is_some_and(|a| a.contains("text/html")) {
+        let body = br#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Aether3D MCP</title><style>body{font:16px system-ui,sans-serif;max-width:680px;margin:12vh auto;padding:24px;background:#111827;color:#e5e7eb}main{border:1px solid #374151;border-radius:16px;padding:32px}h1{color:#93c5fd}.ok{color:#86efac}</style><main><h1>Aether3D MCP server</h1><p class="ok">The server is online and this private link is valid.</p><p>This address is an MCP connector, not a regular website. Opening it in a browser only checks the link; connect an MCP-compatible AI client to use the tools.</p></main></html>"#;
+        return respond(
+            &mut s,
+            200,
+            "text/html; charset=utf-8",
+            "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\n",
+            body,
+        );
+    }
     if method != "POST" { return reply(&mut s, 405, "{}"); }
     if len > 4_000_000 { return reply(&mut s, 413, "{\"error\":\"body too large\"}"); }
     let mut body = Vec::new();
@@ -590,5 +601,21 @@ mod tests {
         assert_eq!(call(&s, "import_scene", json!({"path": "../x.glb"}))["isError"], true);
         s.lock().limits.max_tris = 100;
         assert_eq!(call(&s, "create_shape", json!({"shape": "torus"}))["isError"], true); // device budget
+    }
+
+    #[test]
+    fn browser_opening_mcp_link_shows_a_friendly_status_page() {
+        let mut s = srv();
+        s.set_token(Some("browser-secret".into()));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = s.clone();
+        std::thread::spawn(move || { let _ = serve_listener(server, listener); });
+
+        let (code, body) = http(addr, b"GET /mcp/browser-secret HTTP/1.1\r\nAccept: text/html\r\n\r\n");
+        assert_eq!(code, 200);
+        assert!(String::from_utf8_lossy(&body).contains("server is online"));
+        assert!(String::from_utf8_lossy(&body).contains("not a regular website"));
+        assert_eq!(http(addr, b"GET /mcp/wrong HTTP/1.1\r\nAccept: text/html\r\n\r\n").0, 401);
     }
 }

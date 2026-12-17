@@ -137,9 +137,9 @@ impl AppCtx {
     }
 }
 
-pub struct UiState { pub viewport: (f32, f32, f32, f32), pub tab: Tab, editing: bool, pub mode: GizmoMode, pub edit: EditState, pub drag_axis: Option<usize>, pub app: AppCtx, pub hud: Hud, pub camera_step: (f32, f32, f32) }
+pub struct UiState { pub viewport: (f32, f32, f32, f32), pub tab: Tab, editing: bool, pub mode: GizmoMode, pub edit: EditState, pub drag_axis: Option<usize>, pub app: AppCtx, pub hud: Hud, pub camera_step: (f32, f32, f32), pub camera_turn: f32 }
 impl UiState {
-    pub fn new(app: AppCtx) -> Self { Self { viewport: (0.0, 0.0, 0.0, 0.0), tab: Tab::Outliner, editing: false, mode: GizmoMode::Move, edit: EditState::default(), drag_axis: None, app, hud: Hud::default(), camera_step: (0.0, 0.0, 0.0) } }
+    pub fn new(app: AppCtx) -> Self { Self { viewport: (0.0, 0.0, 0.0, 0.0), tab: Tab::Outliner, editing: false, mode: GizmoMode::Move, edit: EditState::default(), drag_axis: None, app, hud: Hud::default(), camera_step: (0.0, 0.0, 0.0), camera_turn: 0.0 } }
 }
 
 /// Space reserved for the Android status bar.
@@ -176,6 +176,7 @@ fn mode_buttons(ui: &mut Ui, st: &mut UiState, allow_rotate: bool) {
 
 pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
     st.camera_step = (0.0, 0.0, 0.0);
+    st.camera_turn = 0.0;
     if !ctx.wants_keyboard_input() {
         if ctx.input(|i| i.key_pressed(Key::Delete)) { if st.edit.active { edit::delete(d, &mut st.edit) } else { delete(d) } }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Z)) { d.undo(); }
@@ -246,20 +247,15 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
     let avail = ctx.available_rect();
     let ppp0 = ctx.pixels_per_point();
     st.viewport = (avail.min.x * ppp0, avail.min.y * ppp0, avail.width() * ppp0, avail.height() * ppp0);
-    egui::Area::new(egui::Id::new("camera_controls"))
-        .fixed_pos(egui::pos2(avail.left() + 12.0, avail.bottom() - 92.0))
+    egui::Area::new(egui::Id::new("camera_joystick"))
+        .fixed_pos(egui::pos2(avail.left() + 18.0, avail.bottom() - 142.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new("Camera").small().strong());
-                ui.horizontal(|ui| {
-                    if ui.button("←").clicked() { st.camera_step.0 = -1.0; }
-                    if ui.button("→").clicked() { st.camera_step.0 = 1.0; }
-                    if ui.button("↑").clicked() { st.camera_step.1 = 1.0; }
-                    if ui.button("↓").clicked() { st.camera_step.1 = -1.0; }
-                    if ui.button("− Back").clicked() { st.camera_step.2 = -1.0; }
-                    if ui.button("+ Forward").clicked() { st.camera_step.2 = 1.0; }
-                });
+            ui.horizontal(|ui| {
+                let movement = joystick(ui, "MOVE", "strafe / forward", 52.0);
+                let look = joystick(ui, "LOOK / LIFT", "turn / rise", 52.0);
+                st.camera_step = (movement.x, -look.y, -movement.y);
+                st.camera_turn = look.x;
             });
         });
     egui::Area::new(egui::Id::new("hud")).fixed_pos(egui::pos2(avail.right() - 215.0, avail.top() + 6.0)).interactable(false).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -327,6 +323,30 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
             }
         });
     }
+}
+
+fn joystick(ui: &mut Ui, title: &str, subtitle: &str, radius: f32) -> egui::Vec2 {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(112.0, 136.0), egui::Sense::drag());
+    ui.painter().text(rect.center_top() + egui::vec2(0.0, 4.0), egui::Align2::CENTER_TOP, title, egui::FontId::proportional(11.0), Color32::WHITE);
+    let center = egui::pos2(rect.center().x, rect.bottom() - radius - 5.0);
+    let base_radius = radius - 5.0;
+    let stick = if response.dragged() {
+        response.interact_pointer_pos()
+            .map(|pos| {
+                let offset = pos - center;
+                let length = offset.length();
+                if length > base_radius { offset * (base_radius / length) } else { offset }
+            })
+            .unwrap_or_default()
+    } else {
+        egui::Vec2::ZERO
+    };
+    ui.painter().circle_filled(center, base_radius, Color32::from_black_alpha(165));
+    ui.painter().circle_stroke(center, base_radius, egui::Stroke::new(2.0, Color32::from_gray(115)));
+    ui.painter().circle_filled(center + stick, 22.0, Color32::from_rgb(55, 119, 205));
+    ui.painter().circle_stroke(center + stick, 22.0, egui::Stroke::new(2.0, Color32::from_rgb(175, 210, 255)));
+    ui.painter().text(rect.center_bottom() - egui::vec2(0.0, 2.0), egui::Align2::CENTER_BOTTOM, subtitle, egui::FontId::proportional(9.0), Color32::from_gray(190));
+    if response.dragged() { stick / base_radius } else { egui::Vec2::ZERO }
 }
 
 fn panel_contents(ui: &mut Ui, d: &mut Document, st: &mut UiState) {

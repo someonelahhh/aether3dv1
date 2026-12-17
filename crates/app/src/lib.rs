@@ -67,11 +67,15 @@ impl Cam {
         self.target += right * (-dx as f32 * units_per_pixel) + up * (dy as f32 * units_per_pixel);
     }
     fn move_local(&mut self, right: f32, up: f32, forward: f32) {
+        self.move_direction(right, up, forward, 1.0);
+    }
+    fn move_direction(&mut self, right: f32, up: f32, forward: f32, seconds: f32) {
         let direction = -self.offset().normalize();
         let side = direction.cross(Vec3::Y).normalize_or_zero();
         let vertical = side.cross(direction).normalize_or_zero();
-        let step = (self.dist * 0.12).max(0.1);
-        let movement = (side * right + vertical * up + direction * forward) * step;
+        let length = (right * right + up * up + forward * forward).sqrt().max(1.0);
+        let speed = (self.dist * 0.8).max(0.5) * seconds.clamp(0.0, 0.1) / length;
+        let movement = (side * right + vertical * up + direction * forward) * speed;
         self.target += movement;
     }
 }
@@ -382,7 +386,9 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
             },
             Event::WindowEvent { event, .. } => {
                 // egui sees every event first; `on_ui` is true when the pointer is on a panel/widget.
-                let on_ui = gfx.as_mut().map(|g| g.eg.state.on_window_event(&g.win, &event).consumed).unwrap_or(false);
+                let on_ui = gfx.as_mut().map(|g| {
+                    g.eg.state.on_window_event(&g.win, &event).consumed || g.eg.ctx.is_pointer_over_area()
+                }).unwrap_or(false);
                 match event {
                     WindowEvent::CloseRequested => elwt.exit(),
                     WindowEvent::Resized(s) => if let Some(g) = &mut gfx { g.resize(s.width, s.height); },
@@ -396,9 +402,11 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                             st.hud = ui::Hud { fps: pf.fps, ms: pf.ms, scale: pf.scale, tris: g.tris, target: st.app.profile.target_fps };
                             g.draw(&cam, &doc, &mut st);
                             let (right, up, forward) = st.camera_step;
+                            let turn = st.camera_turn;
                             if right != 0.0 || up != 0.0 || forward != 0.0 {
-                                cam.move_local(right, up, forward);
+                                cam.move_direction(right, up, forward, interval.as_secs_f32());
                             }
+                            cam.yaw -= turn * interval.as_secs_f32() * 2.0;
                         }
                     }
                     WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => match state {
@@ -410,7 +418,7 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                         ElementState::Released if inp.mdown => {
                             inp.mdown = false;
                             if inp.drag { inp.drag = false; st.drag_axis = None; }
-                            else if inp.end() { let p = inp.mpos; if let Some(g) = &gfx { tap_at(g, &mut st, &cam, &doc, p); } }
+                            else if inp.end() && !on_ui { let p = inp.mpos; if let Some(g) = &gfx { tap_at(g, &mut st, &cam, &doc, p); } }
                         }
                         _ => {}
                     },
@@ -419,12 +427,13 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                     }
                     WindowEvent::CursorMoved { position, .. } => {
                         let (dx, dy) = (position.x - inp.mpos.0, position.y - inp.mpos.1);
-                        if inp.mdown && inp.drag { if let Some(g) = &gfx { gizmo_move(g, &mut st, &cam, &doc, (dx, dy)); } }
+                        if inp.mdown { inp.track(dx, dy); }
+                        if inp.mdown && inp.drag && !on_ui { if let Some(g) = &gfx { gizmo_move(g, &mut st, &cam, &doc, (dx, dy)); } }
                         else if inp.panning && !on_ui {
                             let height = gfx.as_ref().map_or(720.0, |g| g.cfg.height as f32);
                             cam.pan(dx, dy, height);
                         }
-                        else if inp.mdown && !on_ui { cam.orbit(dx, dy); inp.track(dx, dy); }
+                        else if inp.mdown && !inp.drag && !on_ui { cam.orbit(dx, dy); }
                         inp.mpos = (position.x, position.y);
                     }
                     WindowEvent::MouseWheel { delta, .. } if !on_ui => {
@@ -455,22 +464,24 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                             TouchPhase::Moved => if let Some(old) = inp.touches.get(&t.id).copied() {
                                 inp.touches.insert(t.id, p);
                                 inp.track(p.0 - old.0, p.1 - old.1);
-                                if inp.drag { if let Some(g) = &gfx { gizmo_move(g, &mut st, &cam, &doc, (p.0 - old.0, p.1 - old.1)); } }
-                                else if inp.touches.len() == 1 { cam.orbit(p.0 - old.0, p.1 - old.1); }
+                                if inp.drag && !on_ui { if let Some(g) = &gfx { gizmo_move(g, &mut st, &cam, &doc, (p.0 - old.0, p.1 - old.1)); } }
+                                else if inp.touches.len() == 1 && !on_ui { cam.orbit(p.0 - old.0, p.1 - old.1); }
                                 else if inp.touches.len() == 2 {
                                     let other = inp.touches.iter().find(|(k, _)| **k != t.id).map(|(_, v)| *v).unwrap();
                                     let d = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
                                     let (d0, d1) = (d(old, other), d(p, other));
-                                    if d1 > 1.0 { cam.zoom((d0 / d1) as f32); }
                                     let old_center = ((old.0 + other.0) * 0.5, (old.1 + other.1) * 0.5);
                                     let new_center = ((p.0 + other.0) * 0.5, (p.1 + other.1) * 0.5);
-                                    let height = gfx.as_ref().map_or(720.0, |g| g.cfg.height as f32);
-                                    cam.pan(new_center.0 - old_center.0, new_center.1 - old_center.1, height);
+                                    if !on_ui {
+                                        if d1 > 1.0 { cam.zoom((d0 / d1) as f32); }
+                                        let height = gfx.as_ref().map_or(720.0, |g| g.cfg.height as f32);
+                                        cam.pan(new_center.0 - old_center.0, new_center.1 - old_center.1, height);
+                                    }
                                 }
                             },
                             TouchPhase::Ended | TouchPhase::Cancelled => if inp.touches.remove(&t.id).is_some() && inp.touches.is_empty() {
                                 if inp.drag { inp.drag = false; st.drag_axis = None; }
-                                else if inp.end() && t.phase == TouchPhase::Ended { if let Some(g) = &gfx { tap_at(g, &mut st, &cam, &doc, p); } }
+                                else if inp.end() && t.phase == TouchPhase::Ended && !on_ui { if let Some(g) = &gfx { tap_at(g, &mut st, &cam, &doc, p); } }
                             },
                             _ => {}
                         }

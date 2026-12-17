@@ -9,9 +9,10 @@ Architecture is inspired by rustudio (editor + engine + MCP server). No rustudio
 - **Formats (import + export):** GLB, GLTF, FBX (binary), OBJ, STL, USD (ASCII .usda/.usd). Import also reads node hierarchies (glTF/USD) and diffuse colors.
   **.blend is not supported** (Blender's private binary format). Blender opens all formats above; `tools/to_blend.py` converts to .blend when you have Blender.
 - **Landscape editor:** the Android app opens in landscape. A clear project start screen offers new, saved, and imported projects; use **Save project** to keep a scene on the device.
-- **Camera navigation:** drag with the right or middle mouse button to pan; on touchscreens, drag with two fingers to pan and pinch to zoom. WASD moves forward/back/left/right, Q/E moves up/down, and on-screen controls are available.
+- **Camera navigation:** on touchscreens, the left analog stick strafes and moves forward/back; the right stick turns and moves up/down. Drag with two fingers to pan and pinch to zoom. On desktop, use WASD and Q/E, right/middle mouse drag to pan, and the wheel to zoom.
 - **AI over MCP, no ngrok:** the MCP server runs inside Aether3D and shows a token-protected Wi-Fi URL for MCP clients on the same network. On desktop, install `cloudflared` and use **AI Link > Start free Cloudflare link** to create a public HTTPS Quick Tunnel. The free public URL changes when restarted.
   Android can provide a same-Wi-Fi MCP URL, but does not include Cloudflare's `cloudflared` executable, so a public HTTPS tunnel must run on a desktop.
+  Opening a valid MCP URL in a browser shows a status page; configure the URL in an MCP-capable AI client to call tools. A free public domain still needs an Internet-accessible tunnel or host—there is no setup-free way for a phone behind Wi-Fi/mobile NAT to publish itself directly.
   The matching base URL also carries file transfer: `GET/PUT <base>/files/<secret>/<path>`.
 - **AI can build lots of geometry:** `create_objects` (up to 500 objects per undo step), raw `mesh` data, `lathe`, `prism` (any polygon), `torus`, `grid` terrain, plus mesh editing tools.
 - **Device check on first launch:** reads RAM, cores, GPU, backend, refresh rate; picks a tier (Low/Medium/High) and tunes render resolution, frame-rate target and a triangle/object budget. Resolution then adapts live. Change it in the **Device** tab.
