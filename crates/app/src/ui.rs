@@ -65,9 +65,9 @@ impl AppCtx {
     }
 }
 
-pub struct UiState { pub viewport: (f32, f32, f32, f32), pub tab: Tab, editing: bool, pub mode: GizmoMode, pub edit: EditState, pub drag_axis: Option<usize>, pub app: AppCtx, pub hud: Hud }
+pub struct UiState { pub viewport: (f32, f32, f32, f32), pub tab: Tab, editing: bool, pub mode: GizmoMode, pub edit: EditState, pub drag_axis: Option<usize>, pub camera_stick: [f32; 2], pub app: AppCtx, pub hud: Hud }
 impl UiState {
-    pub fn new(app: AppCtx) -> Self { Self { viewport: (0.0, 0.0, 0.0, 0.0), tab: Tab::Outliner, editing: false, mode: GizmoMode::Move, edit: EditState::default(), drag_axis: None, app, hud: Hud::default() } }
+    pub fn new(app: AppCtx) -> Self { Self { viewport: (0.0, 0.0, 0.0, 0.0), tab: Tab::Outliner, editing: false, mode: GizmoMode::Move, edit: EditState::default(), drag_axis: None, camera_stick: [0.0; 2], app, hud: Hud::default() } }
 }
 
 /// Space reserved for the Android status bar.
@@ -118,7 +118,7 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
 
     egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
         ui.add_space(TOP_INSET);
-        ui.horizontal_wrapped(|ui| {
+        egui::ScrollArea::horizontal().id_source("toolbar-scroll").show(ui, |ui| ui.horizontal(|ui| {
             if st.edit.active {
                 if ui.button("Exit Edit").clicked() { st.edit.active = false; }
                 ui.separator();
@@ -149,10 +149,11 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
             ui.separator();
             if ui.add_enabled(d.can_undo(), Button::new("Undo")).clicked() { d.undo(); }
             if ui.add_enabled(d.can_redo(), Button::new("Redo")).clicked() { d.redo(); }
-        });
+        }));
     });
 
-    egui::TopBottomPanel::bottom("panel").resizable(true).default_height(240.0).min_height(120.0).show(ctx, |ui| {
+    let panel_max = (ctx.input(|i| i.screen_rect().height()) * 0.44).clamp(72.0, 240.0);
+    egui::TopBottomPanel::bottom("panel").resizable(true).default_height(panel_max).min_height(64.0).max_height(panel_max).show(ctx, |ui| {
         egui::ScrollArea::horizontal().id_source("tabs").show(ui, |ui| ui.horizontal(|ui| {
             ui.selectable_value(&mut st.tab, Tab::Outliner, "Outliner");
             ui.selectable_value(&mut st.tab, Tab::Properties, "Properties");
@@ -175,6 +176,7 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
     let avail = ctx.available_rect();
     let ppp0 = ctx.pixels_per_point();
     st.viewport = (avail.min.x * ppp0, avail.min.y * ppp0, avail.width() * ppp0, avail.height() * ppp0);
+    camera_joystick(ctx, avail, &mut st.camera_stick);
     egui::Area::new(egui::Id::new("hud")).fixed_pos(egui::pos2(avail.right() - 215.0, avail.top() + 6.0)).interactable(false).order(egui::Order::Foreground).show(ctx, |ui| {
         let h = st.hud;
         let col = if h.fps <= 0.0 { Color32::GRAY } else if h.fps >= h.target * 0.9 { Color32::from_rgb(110, 230, 120) } else if h.fps >= h.target * 0.6 { Color32::from_rgb(240, 210, 80) } else { Color32::from_rgb(240, 90, 80) };
@@ -200,6 +202,46 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
             }
         });
     }
+}
+
+fn camera_joystick(ctx: &Context, viewport: egui::Rect, stick: &mut [f32; 2]) {
+    if viewport.width() < 140.0 || viewport.height() < 140.0 {
+        *stick = [0.0; 2];
+        return;
+    }
+
+    let size = egui::vec2(112.0, 112.0);
+    let pos = egui::pos2(viewport.left() + 12.0, viewport.bottom() - size.y - 12.0);
+    egui::Area::new(egui::Id::new("camera-joystick"))
+        .fixed_pos(pos)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            let (rect, response) = ui.allocate_exact_size(size, egui::Sense::drag());
+            let center = rect.center();
+            let radius = 44.0;
+            if response.dragged() {
+                if let Some(pointer) = ctx.input(|i| i.pointer.interact_pos()) {
+                    let raw = pointer - center;
+                    let delta = if raw.length() > radius { raw.normalized() * radius } else { raw };
+                    *stick = [delta.x / radius, delta.y / radius];
+                }
+            } else if response.drag_stopped() || !ctx.input(|i| i.pointer.any_down()) {
+                *stick = [0.0; 2];
+            }
+
+            let painter = ui.painter();
+            painter.circle_filled(center, radius + 8.0, Color32::from_black_alpha(90));
+            painter.circle_stroke(center, radius, egui::Stroke::new(2.0_f32, Color32::from_gray(190)));
+            let knob = center + egui::vec2(stick[0], stick[1]) * radius;
+            painter.circle_filled(knob, 19.0, Color32::from_rgba_unmultiplied(90, 160, 230, 220));
+            painter.text(
+                egui::pos2(center.x, rect.bottom() - 3.0),
+                egui::Align2::CENTER_BOTTOM,
+                "CAMERA",
+                egui::FontId::proportional(10.0),
+                Color32::WHITE,
+            );
+        });
 }
 
 fn device_summary(ui: &mut Ui, a: &AppCtx) {
@@ -370,8 +412,17 @@ fn files_tab(ui: &mut Ui, d: &mut Document, a: &mut AppCtx) {
 }
 
 fn ai_tab(ui: &mut Ui, a: &mut AppCtx) {
-    ui.label("Let an AI app (Claude etc.) model in this scene over a normal https link. No adb, no IP addresses.");
+    ui.label("Connect an MCP client to this app. A browser is only for checking the server status, not for editing the scene.");
     ui.add_space(4.0);
+    let local_url = format!("http://127.0.0.1:{}/mcp/{}", crate::MCP_PORT, a.settings.token);
+    ui.label("MCP link for clients on this device:");
+    ui.add(egui::Label::new(RichText::new(&local_url).monospace()).wrap(true));
+    if ui.add_sized([ui.available_width(), 40.0], Button::new("Copy local MCP link")).clicked() {
+        let mut m = String::new();
+        copy(ui, &local_url, &mut m);
+        a.msg = m;
+    }
+    ui.label("Opening the link in a browser shows a status page; configure your MCP client with the link above.");
     let status = a.tunnel.status();
     match &status {
         Status::Off => { ui.label("Status: off"); }
@@ -393,8 +444,8 @@ fn ai_tab(ui: &mut Ui, a: &mut AppCtx) {
         if ui.button("Stop sharing").clicked() { a.tunnel.stop(); *a.server.link.lock().unwrap() = None; }
     } else {
         ui.separator();
-        ui.label("1. Create a free account at ngrok.com and copy your Authtoken.");
-        ui.label("2. Paste it here:");
+        ui.label("For access from another device, the current public tunnel provider is ngrok and requires its authtoken.");
+        ui.label("Paste your ngrok authtoken here:");
         ui.add(egui::TextEdit::singleline(&mut a.authtoken_input).password(true).hint_text("ngrok authtoken").desired_width(f32::INFINITY));
         ui.label("3. (Optional) your free static domain from ngrok, so the link never changes:");
         ui.add(egui::TextEdit::singleline(&mut a.domain_input).hint_text("name.ngrok-free.app").desired_width(f32::INFINITY));

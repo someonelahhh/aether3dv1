@@ -294,6 +294,13 @@ impl Input {
     fn end(&mut self) -> bool { std::mem::take(&mut self.press) && self.moved < 18.0 }
 }
 
+fn in_viewport(st: &UiState, g: &Gfx, p: (f64, f64)) -> bool {
+    let scale = g.win.scale_factor();
+    let (x, y) = (p.0 * scale, p.1 * scale);
+    let (vx, vy, vw, vh) = st.viewport;
+    x >= vx as f64 && y >= vy as f64 && x < (vx + vw) as f64 && y < (vy + vh) as f64
+}
+
 fn tap_at(g: &Gfx, st: &mut UiState, cam: &Cam, doc: &Shared, p: (f64, f64)) {
     let view = cam.view(g.cfg.width as f32, g.cfg.height as f32, st.viewport);
     let (ppp, px) = (g.win.scale_factor() as f32, Vec2::new(p.0 as f32, p.1 as f32));
@@ -375,13 +382,17 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                         let dt = now.duration_since(last).as_secs_f32().min(0.5);
                         last = now;
                         if let (Some(g), Some(pf)) = (&mut gfx, &mut perf) {
+                            cam.orbit(
+                                (st.camera_stick[0] * 120.0 * dt) as f64,
+                                (st.camera_stick[1] * 120.0 * dt) as f64,
+                            );
                             if let Some(sc) = pf.tick(dt) { g.set_scale(sc); }
                             st.hud = ui::Hud { fps: pf.fps, ms: pf.ms, scale: pf.scale, tris: g.tris, target: st.app.profile.target_fps };
                             g.draw(&cam, &doc, &mut st);
                         }
                     }
                     WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => match state {
-                        ElementState::Pressed if !on_ui => {
+                        ElementState::Pressed if !on_ui && gfx.as_ref().is_some_and(|g| in_viewport(&st, g, inp.mpos)) => {
                             inp.mdown = true;
                             let p = inp.mpos;
                             if gfx.as_ref().map_or(false, |g| gizmo_begin(g, &mut st, &cam, &doc, p)) { inp.drag = true; } else { inp.begin(); }
@@ -389,24 +400,24 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                         ElementState::Released if inp.mdown => {
                             inp.mdown = false;
                             if inp.drag { inp.drag = false; st.drag_axis = None; }
-                            else if inp.end() { let p = inp.mpos; if let Some(g) = &gfx { tap_at(g, &mut st, &cam, &doc, p); } }
+                            else if inp.end() && !on_ui { let p = inp.mpos; if let Some(g) = &gfx { if in_viewport(&st, g, p) { tap_at(g, &mut st, &cam, &doc, p); } } }
                         }
                         _ => {}
                     },
                     WindowEvent::CursorMoved { position, .. } => {
                         let (dx, dy) = (position.x - inp.mpos.0, position.y - inp.mpos.1);
                         if inp.mdown && inp.drag { if let Some(g) = &gfx { gizmo_move(g, &mut st, &cam, &doc, (dx, dy)); } }
-                        else if inp.mdown && !on_ui { cam.orbit(dx, dy); inp.track(dx, dy); }
+                        else if inp.mdown && !on_ui && gfx.as_ref().is_some_and(|g| in_viewport(&st, g, (position.x, position.y))) { cam.orbit(dx, dy); inp.track(dx, dy); }
                         inp.mpos = (position.x, position.y);
                     }
-                    WindowEvent::MouseWheel { delta, .. } if !on_ui => {
+                    WindowEvent::MouseWheel { delta, .. } if !on_ui && gfx.as_ref().is_some_and(|g| in_viewport(&st, g, inp.mpos)) => {
                         let y = match delta { MouseScrollDelta::LineDelta(_, y) => y, MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0 };
                         cam.zoom(1.0 - y * 0.1);
                     }
                     WindowEvent::Touch(t) => {
                         let p = (t.location.x, t.location.y);
                         match t.phase {
-                            TouchPhase::Started if !on_ui => {
+                            TouchPhase::Started if !on_ui && gfx.as_ref().is_some_and(|g| in_viewport(&st, g, p)) => {
                                 if inp.touches.is_empty() {
                                     if gfx.as_ref().map_or(false, |g| gizmo_begin(g, &mut st, &cam, &doc, p)) { inp.drag = true; } else { inp.begin(); }
                                 } else { inp.press = false; }
@@ -415,9 +426,10 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                             TouchPhase::Moved => if let Some(old) = inp.touches.get(&t.id).copied() {
                                 inp.touches.insert(t.id, p);
                                 inp.track(p.0 - old.0, p.1 - old.1);
-                                if inp.drag { if let Some(g) = &gfx { gizmo_move(g, &mut st, &cam, &doc, (p.0 - old.0, p.1 - old.1)); } }
-                                else if inp.touches.len() == 1 { cam.orbit(p.0 - old.0, p.1 - old.1); }
-                                else if inp.touches.len() == 2 {
+                                let in_view = !on_ui && gfx.as_ref().is_some_and(|g| in_viewport(&st, g, p));
+                                if in_view && inp.drag { if let Some(g) = &gfx { gizmo_move(g, &mut st, &cam, &doc, (p.0 - old.0, p.1 - old.1)); } }
+                                else if in_view && inp.touches.len() == 1 { cam.orbit(p.0 - old.0, p.1 - old.1); }
+                                else if in_view && inp.touches.len() == 2 {
                                     let other = inp.touches.iter().find(|(k, _)| **k != t.id).map(|(_, v)| *v).unwrap();
                                     let d = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
                                     let (d0, d1) = (d(old, other), d(p, other));
@@ -426,7 +438,7 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                             },
                             TouchPhase::Ended | TouchPhase::Cancelled => if inp.touches.remove(&t.id).is_some() && inp.touches.is_empty() {
                                 if inp.drag { inp.drag = false; st.drag_axis = None; }
-                                else if inp.end() && t.phase == TouchPhase::Ended { if let Some(g) = &gfx { tap_at(g, &mut st, &cam, &doc, p); } }
+                                else if inp.end() && t.phase == TouchPhase::Ended && !on_ui { if let Some(g) = &gfx { if in_viewport(&st, g, p) { tap_at(g, &mut st, &cam, &doc, p); } } }
                             },
                             _ => {}
                         }

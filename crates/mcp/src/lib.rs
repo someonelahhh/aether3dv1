@@ -426,6 +426,15 @@ fn respond(s: &mut TcpStream, code: u16, ctype: &str, extra: &str, body: &[u8]) 
 }
 fn reply(s: &mut TcpStream, code: u16, body: &str) -> io::Result<()> { respond(s, code, "application/json", "", body.as_bytes()) }
 
+const STATUS_PAGE: &[u8] = br#"<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aether3D MCP</title>
+<body style="font:16px system-ui;max-width:42rem;margin:12vh auto;padding:0 1.5rem;color:#20242a">
+<h1>Aether3D is running</h1>
+<p>This is an MCP connector, not a browser-based editor. Copy the MCP URL into an MCP-compatible client to control the scene.</p>
+<p>Keep the URL private: it grants access to your project.</p>
+</body></html>"#;
+
 fn local_origin(o: &str) -> bool { ["http://localhost", "http://127.0.0.1", "http://[::1]"].iter().any(|p| o.starts_with(p)) }
 fn ct_eq(a: &str, b: &str) -> bool { a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0 }
 
@@ -481,6 +490,10 @@ fn conn(srv: &Server, mut s: TcpStream) -> io::Result<()> {
     let server_token = srv.token();
     let token_ok = |presented: Option<&str>| server_token.as_deref().map_or(true, |t| presented.map_or(false, |p| ct_eq(p, t)));
 
+    if route == "/" {
+        return if method == "GET" { respond(&mut s, 200, "text/html; charset=utf-8", "Cache-Control: no-store\r\n", STATUS_PAGE) } else { reply(&mut s, 405, "{}") };
+    }
+
     if let Some(rest) = route.strip_prefix("/files/") {
         let Some((tok, name)) = rest.split_once('/') else { return reply(&mut s, 404, "{}") };
         if server_token.is_none() || !token_ok(Some(tok)) { return reply(&mut s, 401, "{\"error\":\"unauthorized\"}"); }
@@ -488,6 +501,7 @@ fn conn(srv: &Server, mut s: TcpStream) -> io::Result<()> {
     }
     let authed = if route == "/mcp" { token_ok(bearer) } else if let Some(t) = route.strip_prefix("/mcp/") { token_ok(Some(t)) } else { return reply(&mut s, 404, "{}") };
     if !authed { return reply(&mut s, 401, "{\"error\":\"unauthorized\"}"); }
+    if method == "GET" { return respond(&mut s, 200, "text/html; charset=utf-8", "Cache-Control: no-store\r\n", STATUS_PAGE); }
     if method != "POST" { return reply(&mut s, 405, "{}"); }
     if len > 4_000_000 { return reply(&mut s, 413, "{\"error\":\"body too large\"}"); }
     let mut body = Vec::new();
@@ -563,6 +577,11 @@ mod tests {
         assert_eq!(http(addr, &post("/mcp/wrong", "")).0, 401);
         assert_eq!(http(addr, &post("/mcp/sekret123", "")).0, 200);
         assert_eq!(http(addr, &post("/mcp", "Authorization: Bearer sekret123\r\n")).0, 200);
+        let (code, page) = http(addr, b"GET / HTTP/1.1\r\n\r\n");
+        assert_eq!(code, 200);
+        assert!(String::from_utf8_lossy(&page).contains("not a browser-based editor"));
+        assert_eq!(http(addr, b"GET /mcp/sekret123 HTTP/1.1\r\n\r\n").0, 200);
+        assert_eq!(http(addr, b"GET /mcp/wrong HTTP/1.1\r\n\r\n").0, 401);
         // upload, download, traversal
         let put = |name: &str, body: &[u8]| [format!("PUT /files/sekret123/{name} HTTP/1.1\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes(), body].concat();
         assert_eq!(http(addr, &put("in/a.bin", b"\x00\x01binary\xff")).0, 201);

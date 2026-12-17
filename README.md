@@ -35,6 +35,8 @@ get_mesh, extrude_faces, move_vertices, delete_faces, add_modifier, remove_modif
 ## Desktop viewport
     cargo run -p aether3d-app        # Rust >= 1.85 and a Vulkan/Metal/GL GPU
 
+On Android, the AI Link tab provides a loopback MCP URL for clients running on the same device. Opening that URL in a browser shows a status page; it is not a web editor. Connecting from another device requires a public tunnel relay (the current ngrok option requires an authtoken).
+
 ## Build the APK (easiest: GitHub Actions, nothing to install)
 1. Create a GitHub repo and upload this folder (Add file > Upload files).
 2. Open the **Actions** tab > **Android APK** > **Run workflow**.
