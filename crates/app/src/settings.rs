@@ -11,7 +11,7 @@ pub struct Settings {
     pub token: String,
     pub preset: Preset,
     pub first_run_done: bool,
-    /// Start the Cloudflare Quick Tunnel automatically when the app opens.
+    /// Start the free localhost.run HTTPS tunnel automatically when the app opens.
     pub auto_link: bool,
 }
 

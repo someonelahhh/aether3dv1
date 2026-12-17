@@ -137,9 +137,9 @@ impl AppCtx {
     }
 }
 
-pub struct UiState { pub viewport: (f32, f32, f32, f32), pub tab: Tab, editing: bool, pub mode: GizmoMode, pub edit: EditState, pub drag_axis: Option<usize>, pub app: AppCtx, pub hud: Hud, pub camera_step: (f32, f32, f32), pub camera_turn: f32 }
+pub struct UiState { pub viewport: (f32, f32, f32, f32), pub tab: Tab, editing: bool, pub mode: GizmoMode, pub edit: EditState, pub drag_axis: Option<usize>, pub app: AppCtx, pub hud: Hud, pub camera_step: (f32, f32, f32) }
 impl UiState {
-    pub fn new(app: AppCtx) -> Self { Self { viewport: (0.0, 0.0, 0.0, 0.0), tab: Tab::Outliner, editing: false, mode: GizmoMode::Move, edit: EditState::default(), drag_axis: None, app, hud: Hud::default(), camera_step: (0.0, 0.0, 0.0), camera_turn: 0.0 } }
+    pub fn new(app: AppCtx) -> Self { Self { viewport: (0.0, 0.0, 0.0, 0.0), tab: Tab::Outliner, editing: false, mode: GizmoMode::Move, edit: EditState::default(), drag_axis: None, app, hud: Hud::default(), camera_step: (0.0, 0.0, 0.0) } }
 }
 
 /// Space reserved for the Android status bar.
@@ -176,7 +176,6 @@ fn mode_buttons(ui: &mut Ui, st: &mut UiState, allow_rotate: bool) {
 
 pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
     st.camera_step = (0.0, 0.0, 0.0);
-    st.camera_turn = 0.0;
     if !ctx.wants_keyboard_input() {
         if ctx.input(|i| i.key_pressed(Key::Delete)) { if st.edit.active { edit::delete(d, &mut st.edit) } else { delete(d) } }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Z)) { d.undo(); }
@@ -251,12 +250,8 @@ pub fn layout(ctx: &Context, d: &mut Document, st: &mut UiState, view: &View) {
         .fixed_pos(egui::pos2(avail.left() + 18.0, avail.bottom() - 142.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let movement = joystick(ui, "MOVE", "strafe / forward", 52.0);
-                let look = joystick(ui, "LOOK / LIFT", "turn / rise", 52.0);
-                st.camera_step = (movement.x, -look.y, -movement.y);
-                st.camera_turn = look.x;
-            });
+            let movement = joystick(ui, "MOVE", "drag view to look", 52.0);
+            st.camera_step = (movement.x, 0.0, -movement.y);
         });
     egui::Area::new(egui::Id::new("hud")).fixed_pos(egui::pos2(avail.right() - 215.0, avail.top() + 6.0)).interactable(false).order(egui::Order::Foreground).show(ctx, |ui| {
         let h = st.hud;
@@ -604,12 +599,12 @@ fn files_tab(ui: &mut Ui, d: &mut Document, a: &mut AppCtx) {
 
 fn ai_tab(ui: &mut Ui, a: &mut AppCtx) {
     ui.heading("Connect an AI app");
-    ui.label("Aether3D hosts MCP itself. Use the same-Wi-Fi address below, or create a public Cloudflare link on desktop.");
+    ui.label("Aether3D hosts MCP itself. Use the same-Wi-Fi address below, or create a temporary public HTTPS link.");
     ui.add_space(8.0);
     let status = a.tunnel.status();
     match &status {
         Status::Off => { ui.label("Status: not connected"); }
-        Status::Connecting => { ui.label("Status: connecting to Cloudflare…"); }
+        Status::Connecting => { ui.label("Status: connecting to free HTTPS relay…"); }
         Status::Online(_) => { ui.label(RichText::new("Status: connected").color(Color32::from_rgb(110, 230, 120))); }
         Status::Error(e) => { ui.label(RichText::new(format!("Connection error: {e}")).color(Color32::from_rgb(240, 90, 80))); }
     }
@@ -617,8 +612,8 @@ fn ai_tab(ui: &mut Ui, a: &mut AppCtx) {
         ui.label(RichText::new("Local network MCP URL").strong());
         ui.add(egui::Label::new(RichText::new(&url).monospace()).wrap(true));
         if ui.add_sized([ui.available_width(), 40.0], Button::new("Copy Wi-Fi MCP URL")).clicked() { let mut m = String::new(); copy(ui, &url, &mut m); a.msg = m; }
-        ui.label("Works with an MCP client on the same Wi-Fi network. The URL is private; anyone holding it can edit this scene.");
-        ui.label(RichText::new("For clients requiring HTTPS, use the public Cloudflare link on a desktop computer.").weak());
+        ui.label("Works with an MCP client on the same Wi-Fi network. Anyone holding this URL can edit the scene.");
+        ui.label(RichText::new("For clients requiring HTTPS, start the public link below.").weak());
     } else {
         ui.label("Could not detect a Wi-Fi address. Connect this device to a network, then reopen this tab.");
     }
@@ -641,23 +636,18 @@ fn ai_tab(ui: &mut Ui, a: &mut AppCtx) {
             a.save();
             if let Ok(mut link) = a.server.link.lock() { *link = None; }
         }
-    } else if !cfg!(target_os = "android") {
+    } else {
         ui.separator();
-        ui.label(RichText::new("Public HTTPS link (desktop)").strong());
+        ui.label(RichText::new("Free public HTTPS link").strong());
         if let Status::Error(ref error) = status {
             ui.label(RichText::new(error).color(Color32::from_rgb(240, 90, 80)));
         }
-        ui.label("Install cloudflared on this computer and make sure it is on PATH. The free Quick Tunnel does not need a domain or account.");
-        ui.label(RichText::new("The public HTTPS address is temporary and changes when restarted.").weak());
+        ui.label("A temporary localhost.run domain is created automatically over an encrypted SSH tunnel. No account, API key, app install, or Cloudflare setup is needed.");
+        ui.label(RichText::new("The free address is temporary and changes when restarted. Keep Aether3D open while it is in use.").weak());
         ui.add_enabled_ui(true, |ui| {
             if ui.checkbox(&mut a.settings.auto_link, "Start the tunnel automatically when Aether3D opens").changed() { a.save(); }
         });
-        if ui.add_enabled(status != Status::Connecting, Button::new("Start free Cloudflare link")).clicked() { a.start_tunnel(); }
-    } else {
-        ui.separator();
-        ui.label(RichText::new("Why is there no public link on Android?").strong());
-        ui.label("The MCP server is running, but Cloudflare Quick Tunnel needs the cloudflared program. That program is not included in this Android app, so the public-link button cannot work here.");
-        ui.label("Use the Wi-Fi URL above with an MCP client on the same network. For a public HTTPS URL, run Aether3D on a desktop with cloudflared installed.");
+        if ui.add_enabled(status != Status::Connecting, Button::new("Start free public link")).clicked() { a.start_tunnel(); }
     }
     ui.separator();
     ui.label("Keep Aether3D open while the AI works. The app must remain on the same Wi-Fi for the local link.");

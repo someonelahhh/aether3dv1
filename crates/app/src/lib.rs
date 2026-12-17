@@ -323,6 +323,23 @@ fn tap_at(g: &Gfx, st: &mut UiState, cam: &Cam, doc: &Shared, p: (f64, f64)) {
     let _ = d.select(hit); // tapping empty space deselects
 }
 
+fn camera_touch_in_view(g: &Gfx, st: &UiState, p: (f64, f64)) -> bool {
+    touch_in_camera_view(st.viewport, g.win.scale_factor() as f64, p)
+}
+
+fn touch_in_camera_view(viewport: (f32, f32, f32, f32), scale: f64, p: (f64, f64)) -> bool {
+    let (x, y) = p;
+    let (vx, vy, vw, vh) = viewport;
+    let in_view = x >= vx as f64 && x < (vx + vw) as f64 && y >= vy as f64 && y < (vy + vh) as f64;
+    let joystick = (
+        (vx + 18.0 * scale as f32) as f64,
+        (vy + vh - 142.0 * scale as f32) as f64,
+        112.0 * scale,
+        136.0 * scale,
+    );
+    in_view && !(x >= joystick.0 && x < joystick.0 + joystick.2 && y >= joystick.1 && y < joystick.1 + joystick.3)
+}
+
 fn gizmo_begin(g: &Gfx, st: &mut UiState, cam: &Cam, doc: &Shared, p: (f64, f64)) -> bool {
     let view = cam.view(g.cfg.width as f32, g.cfg.height as f32, st.viewport);
     let (ppp, px) = (g.win.scale_factor() as f32, Vec2::new(p.0 as f32, p.1 as f32));
@@ -370,7 +387,7 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                 if st.app.device.gpu.is_empty() {
                     st.app.set_device(g.info.clone());
                     st.app.refresh_files();
-                    if st.app.settings.auto_link && !cfg!(target_os = "android") { st.app.start_tunnel(); }
+                    if st.app.settings.auto_link { st.app.start_tunnel(); }
                 }
                 gfx = Some(g);
                 apply_profile(&st, &doc, &mut perf, &mut gfx, &mut interval);
@@ -402,11 +419,9 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                             st.hud = ui::Hud { fps: pf.fps, ms: pf.ms, scale: pf.scale, tris: g.tris, target: st.app.profile.target_fps };
                             g.draw(&cam, &doc, &mut st);
                             let (right, up, forward) = st.camera_step;
-                            let turn = st.camera_turn;
                             if right != 0.0 || up != 0.0 || forward != 0.0 {
                                 cam.move_direction(right, up, forward, interval.as_secs_f32());
                             }
-                            cam.yaw -= turn * interval.as_secs_f32() * 2.0;
                         }
                     }
                     WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => match state {
@@ -455,35 +470,34 @@ pub fn run(el: EventLoop<()>, backend: Backend) {
                     WindowEvent::Touch(t) => {
                         let p = (t.location.x, t.location.y);
                         match t.phase {
-                            TouchPhase::Started if !on_ui => {
-                                if inp.touches.is_empty() {
-                                    if gfx.as_ref().map_or(false, |g| gizmo_begin(g, &mut st, &cam, &doc, p)) { inp.drag = true; } else { inp.begin(); }
-                                } else { inp.press = false; }
-                                inp.touches.insert(t.id, p);
+                            TouchPhase::Started => {
+                                if gfx.as_ref().is_some_and(|g| camera_touch_in_view(g, &st, p)) {
+                                    if inp.touches.is_empty() {
+                                        if gfx.as_ref().is_some_and(|g| gizmo_begin(g, &mut st, &cam, &doc, p)) { inp.drag = true; } else { inp.begin(); }
+                                    } else { inp.press = false; }
+                                    inp.touches.insert(t.id, p);
+                                }
                             }
                             TouchPhase::Moved => if let Some(old) = inp.touches.get(&t.id).copied() {
                                 inp.touches.insert(t.id, p);
                                 inp.track(p.0 - old.0, p.1 - old.1);
-                                if inp.drag && !on_ui { if let Some(g) = &gfx { gizmo_move(g, &mut st, &cam, &doc, (p.0 - old.0, p.1 - old.1)); } }
-                                else if inp.touches.len() == 1 && !on_ui { cam.orbit(p.0 - old.0, p.1 - old.1); }
+                                if inp.drag { if let Some(g) = &gfx { gizmo_move(g, &mut st, &cam, &doc, (p.0 - old.0, p.1 - old.1)); } }
+                                else if inp.touches.len() == 1 { cam.orbit(p.0 - old.0, p.1 - old.1); }
                                 else if inp.touches.len() == 2 {
                                     let other = inp.touches.iter().find(|(k, _)| **k != t.id).map(|(_, v)| *v).unwrap();
                                     let d = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
                                     let (d0, d1) = (d(old, other), d(p, other));
                                     let old_center = ((old.0 + other.0) * 0.5, (old.1 + other.1) * 0.5);
                                     let new_center = ((p.0 + other.0) * 0.5, (p.1 + other.1) * 0.5);
-                                    if !on_ui {
-                                        if d1 > 1.0 { cam.zoom((d0 / d1) as f32); }
-                                        let height = gfx.as_ref().map_or(720.0, |g| g.cfg.height as f32);
-                                        cam.pan(new_center.0 - old_center.0, new_center.1 - old_center.1, height);
-                                    }
+                                    if d1 > 1.0 { cam.zoom((d0 / d1) as f32); }
+                                    let height = gfx.as_ref().map_or(720.0, |g| g.cfg.height as f32);
+                                    cam.pan(new_center.0 - old_center.0, new_center.1 - old_center.1, height);
                                 }
                             },
                             TouchPhase::Ended | TouchPhase::Cancelled => if inp.touches.remove(&t.id).is_some() && inp.touches.is_empty() {
                                 if inp.drag { inp.drag = false; st.drag_axis = None; }
-                                else if inp.end() && t.phase == TouchPhase::Ended && !on_ui { if let Some(g) = &gfx { tap_at(g, &mut st, &cam, &doc, p); } }
-                            },
-                            _ => {}
+                                else if inp.end() && t.phase == TouchPhase::Ended { if let Some(g) = &gfx { tap_at(g, &mut st, &cam, &doc, p); } }
+                            }
                         }
                     }
                     _ => {}
@@ -510,6 +524,14 @@ mod camera_tests {
         let before = cam.target;
         cam.move_local(0.0, 0.0, 1.0);
         assert_ne!(cam.target, before);
+    }
+
+    #[test]
+    fn touch_camera_gesture_stays_out_of_panels_and_move_analog() {
+        let view = (100.0, 50.0, 1000.0, 600.0);
+        assert!(touch_in_camera_view(view, 2.0, (500.0, 300.0)));
+        assert!(!touch_in_camera_view(view, 2.0, (90.0, 300.0)));
+        assert!(!touch_in_camera_view(view, 2.0, (248.0, 502.0)));
     }
 }
 
